@@ -64,5 +64,12 @@
     "commercial reader compatibility matrix",
     "deployment",
     "database migration"
-  ]
+  ],
+  "code_state": {
+    "branch": "main",
+    "implementation_commit": "e3fcf1e2b3c9f3d14eab17e3611e0d45419a1fd3",
+    "remote_configured": false,
+    "push": "failed: origin is not configured",
+    "deployed": false
+  }
 }

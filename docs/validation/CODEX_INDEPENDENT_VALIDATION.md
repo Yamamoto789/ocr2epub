@@ -139,3 +139,10 @@ Poppler 基准 PNG 与 EPUB 内 JPEG 尺寸均为 955×1477。像素差：
 - 只用内部检查器和 EPUBCheck 验证，没有逐一实测 Apple Books、Kobo、Kindle 等阅读器；
 - PyMuPDF 是 AGPL 3.0/商业双许可证依赖，分发或闭源使用前必须完成许可证选择与审查；
 - 没有部署、数据库迁移、线上配置变更或真实用户数据操作。
+
+## Git 状态
+
+- 仓库在验收通过后初始化为 `main`；
+- 实现提交：`e3fcf1e2b3c9f3d14eab17e3611e0d45419a1fd3`；
+- 初始目录没有 Git 远程，`git push origin main` 因不存在 `origin` 而失败；
+- 没有创建远程仓库、PR 或部署，也没有扩大用户授权。

@@ -81,8 +81,8 @@ f85800ef20a9b5dc9f1eee85d4017b6d13e337a30549a8981592d2df0fdd3001         665  ac
 b0ada31ad029e8a13d37847623c7a8638946858c6fdaff149fa6744a904d9333        2411  docs/QA_REPORT.md
 fa3d3f87c6088355b4f1f68ddb47518efff44578587570565fb70c45b5cc1d0b        2529  docs/SECURITY_PRIVACY.md
 5574de844862f76602b2f0ac0d049d4ef5b95fe5171d06bb1ab02e2a7bb3b98f        2003  docs/WINDOWS_STATIC_GATE_FOLLOWUP.md
-dab85831ffd4186e0ff3f902c5c5c029f5d8583cc26013b804adbab7da16a0a4        6923  docs/validation/CODEX_INDEPENDENT_VALIDATION.md
-7d9d049ce05a283ecb05734f19d9f7363586a86f55a884dc72e75b880ae0a223        2359  docs/validation/codex-validation-summary.json
+6f59607cda0825e37af37bba0bfaa97893d2e200906655cb4339c9392e5c31a4        7218  docs/validation/CODEX_INDEPENDENT_VALIDATION.md
+2896a4ccee680d367709d6c4510f7aea334957bb07cf84b6e3750debfec2934b        2579  docs/validation/codex-validation-summary.json
 d8c810d4d3a3be69ff36b00322474e48cf2589c246c6034b3f5faf825d65e18c        1324  examples/config.toml
 c8a1cceb08981e9eef73c6e1ddba508de0739ea549398e0fc45d781d44fbafd3        1995  pyproject.toml
 41c7fc4f508ed2f55f2e688d7f95a85ec6bf40d605a583f789e2fb6fb3481d60         160  src/ocr2epub/__init__.py
