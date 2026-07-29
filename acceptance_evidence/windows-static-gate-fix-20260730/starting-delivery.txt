@@ -1,0 +1,4 @@
+Starting delivery verified before extraction:
+file: ocr2epub-0.1.0-windows-fix-project.zip
+bytes: 177023
+sha256: 8ec41ea31f23def9673bce599dec1c94e1532f92f657ab890888a548fd17e176

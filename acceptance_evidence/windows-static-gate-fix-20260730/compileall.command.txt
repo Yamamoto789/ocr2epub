@@ -1,0 +1,1 @@
+COMMAND: /opt/pyvenv/bin/python -m compileall -q -f src tests tools

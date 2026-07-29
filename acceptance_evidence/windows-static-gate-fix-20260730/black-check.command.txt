@@ -1,0 +1,1 @@
+COMMAND: env PYTHONPATH=/mnt/data/black-wheel-inspect:/mnt/data/ocr2epub-black-tool-deps:/opt/pyvenv/lib/python3.13/site-packages /opt/pyvenv/bin/python -m black --check src tests tools

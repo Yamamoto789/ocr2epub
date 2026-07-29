@@ -1,0 +1,1 @@
+COMMAND: env PIP_NO_INDEX=1 /opt/pyvenv/bin/python -m pip wheel . --no-deps --no-build-isolation --wheel-dir dist

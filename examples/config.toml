@@ -1,0 +1,51 @@
+[conversion]
+# Publication metadata. Null values are omitted in TOML; leave title/author commented
+# to use PDF metadata or the input filename.
+# title = "Book title"
+# author = "Author"
+language = "zh-Hant"
+page_progression = "ltr"
+page_expression = "all"
+
+# Visual fixed-layout page generation.
+image_dpi = 144
+image_format = "jpeg"
+image_mode = "rgb"
+jpeg_quality = 85
+image_source = "auto"
+
+# Real local OCR fallback.
+ocr_backend = "tesseract"
+ocr_languages = "chi_tra+eng"
+ocr_dpi = 300
+tesseract_psm = 3
+disable_ocr = false
+force_ocr = false
+
+# Embedded/OCR quality selection.
+minimum_text_characters = 12
+quality_threshold = 0.72
+ocr_improvement_margin = 0.03
+blank_check_dpi = 36
+blank_ink_fraction = 0.0015
+blank_standard_deviation = 2.2
+
+overwrite = false
+
+# Privacy-preserving default: no LLM review.
+llm_provider = "none"
+llm_api_key_env = "OPENAI_API_KEY"
+llm_allowed_hosts = ""
+llm_max_pages = 20
+llm_snippet_characters = 320
+llm_timeout_seconds = 60
+
+# Local opt-in example (uncomment together):
+# llm_provider = "command"
+# llm_command = "local-reviewer --json"
+
+# Remote opt-in example (uncomment and set an explicit HTTPS host):
+# llm_provider = "openai-compatible"
+# llm_endpoint = "https://api.example.invalid/v1/chat/completions"
+# llm_model = "review-model"
+# llm_allowed_hosts = "api.example.invalid"

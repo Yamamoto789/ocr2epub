@@ -1,0 +1,538 @@
+from __future__ import annotations
+
+import json
+import os
+import platform
+import tempfile
+import uuid
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from statistics import fmean
+from typing import Any
+
+import PIL
+import pymupdf
+
+from . import __version__
+from .checks import assert_epub_contract
+from .config import ConversionConfig
+from .epub import EpubBuilder
+from .errors import ConfigurationError, LLMReviewError
+from .llm import review_flagged_pages
+from .models import PageReport, PageText, QAReport, QualityAssessment
+from .ocr import OCRBackend, create_ocr_backend
+from .pdf import PDFSource
+from .quality import assess_text, choose_text
+from .util import (
+    compact_sample,
+    fsync_directory,
+    fsync_file,
+    parse_page_expression,
+    sha256_file,
+    sha256_text,
+    source_modified_time,
+    stable_json_bytes,
+)
+
+ProgressCallback = Callable[[dict[str, Any]], None]
+
+
+@dataclass(frozen=True, slots=True)
+class ConversionResult:
+    epub_path: Path
+    qa_report_path: Path
+    epub_contract: dict[str, Any]
+    qa_report: dict[str, Any]
+
+
+def convert_pdf(
+    input_pdf: Path,
+    output_epub: Path,
+    *,
+    config: ConversionConfig,
+    qa_report_path: Path | None = None,
+    progress: ProgressCallback | None = None,
+) -> ConversionResult:
+    config = config.validate()
+    input_pdf = input_pdf.expanduser().resolve()
+    output_epub = output_epub.expanduser().resolve()
+    qa_path = (
+        qa_report_path.expanduser().resolve()
+        if qa_report_path is not None
+        else output_epub.with_suffix(".qa.json")
+    )
+    _validate_output_paths(input_pdf, output_epub, qa_path, config)
+    output_epub.parent.mkdir(parents=True, exist_ok=True)
+    qa_path.parent.mkdir(parents=True, exist_ok=True)
+
+    input_sha256 = sha256_file(input_pdf)
+    staged_epub = _reserve_stage(output_epub)
+    try:
+        staged_qa = _reserve_stage(qa_path)
+    except BaseException:
+        staged_epub.unlink(missing_ok=True)
+        raise
+    committed = False
+    contract: dict[str, Any] | None = None
+    qa_payload: dict[str, Any] | None = None
+    try:
+        with tempfile.TemporaryDirectory(prefix=".ocr2epub-build-", dir=output_epub.parent) as tmp:
+            workspace = Path(tmp)
+            with PDFSource(input_pdf) as source:
+                selected_pages = parse_page_expression(config.page_expression, source.page_count)
+                metadata = source.metadata
+                title = config.title or metadata.get("title") or input_pdf.stem
+                author = config.author or metadata.get("author") or None
+                modified = source_modified_time(metadata.get("modDate"))
+                identifier = _publication_identifier(
+                    input_sha256=input_sha256,
+                    config=config,
+                    title=title,
+                    author=author,
+                    selected_pages=selected_pages,
+                )
+                builder = EpubBuilder(
+                    workspace / "epub",
+                    title=title,
+                    author=author,
+                    language=config.language,
+                    identifier=identifier,
+                    modified=modified,
+                    page_progression=config.page_progression,
+                    image_dpi=config.image_dpi,
+                )
+                reports: list[PageReport] = []
+                backend: OCRBackend | None = None
+                backend_info: dict[str, Any] | None = None
+                ocr_directory = workspace / "ocr"
+                ocr_directory.mkdir(parents=True, exist_ok=True)
+
+                for ordinal, page_number in enumerate(selected_pages, start=1):
+                    width, height = source.geometry(page_number)
+                    embedded = source.extract_embedded_text(page_number)
+                    embedded_quality = assess_text(
+                        embedded,
+                        page_width=width,
+                        page_height=height,
+                        minimum_characters=config.minimum_text_characters,
+                        threshold=config.quality_threshold,
+                    )
+                    attempted_ocr = False
+                    fallback_reason: str | None = None
+                    blank = None
+                    ocr_text: PageText | None = None
+                    ocr_quality: QualityAssessment | None = None
+                    needs_ocr = config.force_ocr or not embedded_quality.acceptable
+                    if needs_ocr:
+                        blank = source.blank_metrics(
+                            page_number,
+                            dpi=config.blank_check_dpi,
+                            ink_fraction_threshold=config.blank_ink_fraction,
+                            standard_deviation_threshold=config.blank_standard_deviation,
+                        )
+                        if blank.visually_blank:
+                            fallback_reason = "visual_blank_ocr_skipped"
+                        elif config.disable_ocr:
+                            fallback_reason = "ocr_disabled"
+                        else:
+                            if backend is None:
+                                backend = create_ocr_backend(
+                                    config.ocr_backend,
+                                    languages=config.ocr_languages,
+                                    psm=config.tesseract_psm,
+                                )
+                                backend_info = backend.check()
+                            attempted_ocr = True
+                            ocr_image = ocr_directory / f"page-{page_number:06d}.png"
+                            source.render_ocr_image(page_number, ocr_image, dpi=config.ocr_dpi)
+                            try:
+                                ocr_text = backend.recognize(
+                                    ocr_image,
+                                    page_width=width,
+                                    page_height=height,
+                                )
+                            finally:
+                                ocr_image.unlink(missing_ok=True)
+                            ocr_quality = assess_text(
+                                ocr_text,
+                                page_width=width,
+                                page_height=height,
+                                minimum_characters=config.minimum_text_characters,
+                                threshold=config.quality_threshold,
+                            )
+
+                    if blank is not None and blank.visually_blank and not embedded.words:
+                        selected_text = PageText(text="", words=(), source="none")
+                        empty_quality = assess_text(
+                            selected_text,
+                            page_width=width,
+                            page_height=height,
+                            minimum_characters=config.minimum_text_characters,
+                            threshold=config.quality_threshold,
+                        )
+                        blank_metrics = dict(empty_quality.metrics)
+                        blank_metrics["intentionally_blank"] = True
+                        selected_quality = QualityAssessment(
+                            score=1.0,
+                            acceptable=True,
+                            severe=False,
+                            anomalies=(),
+                            metrics=blank_metrics,
+                        )
+                    else:
+                        selected_text, selected_quality, choice_reason = choose_text(
+                            embedded,
+                            embedded_quality,
+                            ocr_text,
+                            ocr_quality,
+                            force_ocr=config.force_ocr,
+                            improvement_margin=config.ocr_improvement_margin,
+                        )
+                        if choice_reason is not None:
+                            fallback_reason = choice_reason
+
+                    image = source.create_page_image(
+                        page_number,
+                        builder.images_directory,
+                        config,
+                    )
+                    builder.add_page(
+                        page_number=page_number,
+                        width_points=width,
+                        height_points=height,
+                        image=image,
+                        page_text=selected_text,
+                    )
+                    anomalies = list(selected_quality.anomalies)
+                    if blank is not None and blank.visually_blank:
+                        anomalies.append("visual_blank")
+                    if fallback_reason == "ocr_disabled":
+                        anomalies.append("ocr_disabled_for_unacceptable_text")
+                    if attempted_ocr and ocr_text is not None and not ocr_text.words:
+                        anomalies.append("ocr_returned_no_words")
+                    reports.append(
+                        PageReport(
+                            page_number=page_number,
+                            width_points=round(width, 4),
+                            height_points=round(height, 4),
+                            selected_source=selected_text.source,
+                            selected_score=selected_quality.score,
+                            selected_acceptable=selected_quality.acceptable,
+                            selected_characters=len(selected_text.text),
+                            selected_words=len(selected_text.words),
+                            selected_metrics=dict(selected_quality.metrics),
+                            anomalies=list(dict.fromkeys(anomalies)),
+                            embedded_score=embedded_quality.score,
+                            embedded_acceptable=embedded_quality.acceptable,
+                            embedded_characters=len(embedded.text),
+                            embedded_words=len(embedded.words),
+                            embedded_anomalies=list(embedded_quality.anomalies),
+                            embedded_metrics=dict(embedded_quality.metrics),
+                            attempted_ocr=attempted_ocr,
+                            ocr_score=ocr_quality.score if ocr_quality is not None else None,
+                            ocr_acceptable=(
+                                ocr_quality.acceptable if ocr_quality is not None else None
+                            ),
+                            ocr_characters=len(ocr_text.text) if ocr_text is not None else None,
+                            ocr_words=len(ocr_text.words) if ocr_text is not None else None,
+                            ocr_mean_confidence=(
+                                ocr_text.mean_confidence if ocr_text is not None else None
+                            ),
+                            ocr_anomalies=(
+                                list(ocr_quality.anomalies) if ocr_quality is not None else []
+                            ),
+                            ocr_metrics=(
+                                dict(ocr_quality.metrics) if ocr_quality is not None else {}
+                            ),
+                            fallback_reason=fallback_reason,
+                            visual_blank=blank.visually_blank if blank is not None else None,
+                            blank_metrics=blank.to_dict() if blank is not None else {},
+                            image_strategy=image.strategy,
+                            image_media_type=image.media_type,
+                            image_pixel_width=image.pixel_width,
+                            image_pixel_height=image.pixel_height,
+                            image_bytes=image.path.stat().st_size,
+                            image_sha256=image.sha256,
+                            text_sha256=sha256_text(selected_text.text),
+                            sample=compact_sample(selected_text.text),
+                        )
+                    )
+                    if progress is not None:
+                        progress(
+                            {
+                                "ordinal": ordinal,
+                                "selected_count": len(selected_pages),
+                                "page_number": page_number,
+                                "source": selected_text.source,
+                                "quality": selected_quality.score,
+                                "image_strategy": image.strategy,
+                                "attempted_ocr": attempted_ocr,
+                            }
+                        )
+
+                    source.release_page_cache()
+
+                builder.finalize(source.bookmarks())
+                builder.package(staged_epub)
+                contract = assert_epub_contract(staged_epub)
+                try:
+                    llm_summary = review_flagged_pages(reports, config)
+                except LLMReviewError as exc:
+                    llm_summary = {
+                        "enabled": True,
+                        "provider": config.llm_provider,
+                        "reviewed_pages": 0,
+                        "status": "degraded_after_error",
+                        "error": str(exc),
+                        "automatic_text_modification": False,
+                    }
+                qa = _build_qa_report(
+                    input_pdf=input_pdf,
+                    input_sha256=input_sha256,
+                    source=source,
+                    metadata=metadata,
+                    config=config,
+                    selected_pages=selected_pages,
+                    reports=reports,
+                    backend_info=backend_info,
+                    llm_summary=llm_summary,
+                    contract=contract,
+                )
+                qa_payload = qa.to_dict()
+                staged_qa.write_bytes(stable_json_bytes(qa_payload))
+
+        fsync_file(staged_qa)
+        fsync_file(staged_epub)
+        _commit_output_pair(
+            staged_qa=staged_qa,
+            qa_path=qa_path,
+            staged_epub=staged_epub,
+            epub_path=output_epub,
+        )
+        committed = True
+        if contract is None or qa_payload is None:
+            raise AssertionError("conversion completed without contract or QA payload")
+        return ConversionResult(
+            epub_path=output_epub,
+            qa_report_path=qa_path,
+            epub_contract=contract,
+            qa_report=qa_payload,
+        )
+    finally:
+        if not committed:
+            staged_epub.unlink(missing_ok=True)
+            staged_qa.unlink(missing_ok=True)
+
+
+def _validate_output_paths(
+    input_pdf: Path,
+    output_epub: Path,
+    qa_path: Path,
+    config: ConversionConfig,
+) -> None:
+    if input_pdf in (output_epub, qa_path):
+        raise ConfigurationError("input, EPUB output, and QA output paths must all differ")
+    if output_epub == qa_path:
+        raise ConfigurationError("QA report path must differ from the EPUB path")
+    if output_epub.suffix.lower() != ".epub":
+        raise ConfigurationError("output file must use the .epub extension")
+    if qa_path.suffix.lower() != ".json":
+        raise ConfigurationError("QA report file must use the .json extension")
+    for destination in (output_epub, qa_path):
+        if destination.exists() and not destination.is_file():
+            raise ConfigurationError(f"output path is not a regular file: {destination}")
+        if destination.exists() and not config.overwrite:
+            raise ConfigurationError(f"output already exists; pass --overwrite: {destination}")
+
+
+def _build_qa_report(
+    *,
+    input_pdf: Path,
+    input_sha256: str,
+    source: PDFSource,
+    metadata: dict[str, str],
+    config: ConversionConfig,
+    selected_pages: tuple[int, ...],
+    reports: list[PageReport],
+    backend_info: dict[str, Any] | None,
+    llm_summary: dict[str, Any],
+    contract: dict[str, Any],
+) -> QAReport:
+    source_counts: dict[str, int] = {"embedded": 0, "ocr": 0, "none": 0}
+    image_counts: dict[str, int] = {"embedded": 0, "rendered": 0}
+    anomaly_counts: dict[str, int] = {}
+    for report in reports:
+        source_counts[report.selected_source] += 1
+        image_counts[report.image_strategy] += 1
+        for anomaly in report.anomalies:
+            anomaly_counts[anomaly] = anomaly_counts.get(anomaly, 0) + 1
+    scores = [report.selected_score for report in reports]
+    confidences = [
+        report.ocr_mean_confidence for report in reports if report.ocr_mean_confidence is not None
+    ]
+    generator = {
+        "name": "ocr2epub",
+        "version": __version__,
+        "python": platform.python_version(),
+        "pymupdf": str(pymupdf.VersionBind),
+        "pillow": PIL.__version__,
+    }
+    if backend_info is not None:
+        generator["ocr_backend"] = str(
+            backend_info.get("version", backend_info.get("backend", "unknown"))
+        )
+    summary: dict[str, Any] = {
+        "input_pages": source.page_count,
+        "selected_pages": len(selected_pages),
+        "text_source_pages": source_counts,
+        "image_strategy_pages": image_counts,
+        "ocr_attempted_pages": sum(report.attempted_ocr for report in reports),
+        "visually_blank_pages": sum(report.visual_blank is True for report in reports),
+        "pages_with_anomalies": sum(bool(report.anomalies) for report in reports),
+        "pages_below_quality_threshold": sum(not report.selected_acceptable for report in reports),
+        "anomaly_counts": dict(sorted(anomaly_counts.items())),
+        "mean_selected_quality": round(fmean(scores), 4) if scores else None,
+        "mean_ocr_confidence": round(fmean(confidences), 4) if confidences else None,
+        "epub_contract": contract,
+        "streaming_model": "one PDF page and one full-resolution raster retained at a time",
+        "atomic_commit": "EPUB and QA staged, validated, fsynced, and rollback-protected",
+    }
+    return QAReport(
+        schema_version="1.1",
+        generator=generator,
+        input={
+            "path": str(input_pdf),
+            "bytes": input_pdf.stat().st_size,
+            "sha256": input_sha256,
+            "pages": source.page_count,
+            "metadata": metadata,
+            "bookmark_count": len(source.bookmarks()),
+        },
+        configuration={
+            **config.public_dict(),
+            "selected_page_numbers": list(selected_pages),
+        },
+        summary=summary,
+        pages=reports,
+        llm=llm_summary,
+    )
+
+
+def _publication_identifier(
+    *,
+    input_sha256: str,
+    config: ConversionConfig,
+    title: str,
+    author: str | None,
+    selected_pages: tuple[int, ...],
+) -> uuid.UUID:
+    reproducible = {
+        "input_sha256": input_sha256,
+        "title": title,
+        "author": author,
+        "language": config.language,
+        "page_progression": config.page_progression,
+        "pages": selected_pages,
+        "image_dpi": config.image_dpi,
+        "image_format": config.image_format,
+        "image_mode": config.image_mode,
+        "jpeg_quality": config.jpeg_quality,
+        "image_source": config.image_source,
+        "ocr_backend": config.ocr_backend,
+        "ocr_languages": config.ocr_languages,
+        "ocr_dpi": config.ocr_dpi,
+        "tesseract_psm": config.tesseract_psm,
+        "disable_ocr": config.disable_ocr,
+        "force_ocr": config.force_ocr,
+        "quality_threshold": config.quality_threshold,
+        "minimum_text_characters": config.minimum_text_characters,
+        "ocr_improvement_margin": config.ocr_improvement_margin,
+    }
+    fingerprint = json.dumps(
+        reproducible,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"ocr2epub:{fingerprint}")
+
+
+def _reserve_stage(destination: Path) -> Path:
+    fd, name = tempfile.mkstemp(
+        prefix=f".{destination.name}.",
+        suffix=".partial",
+        dir=destination.parent,
+    )
+    os.close(fd)
+    return Path(name)
+
+
+def _reserve_backup(destination: Path) -> Path:
+    fd, name = tempfile.mkstemp(
+        prefix=f".{destination.name}.",
+        suffix=".rollback",
+        dir=destination.parent,
+    )
+    os.close(fd)
+    backup = Path(name)
+    backup.unlink()
+    return backup
+
+
+def _commit_output_pair(
+    *,
+    staged_qa: Path,
+    qa_path: Path,
+    staged_epub: Path,
+    epub_path: Path,
+) -> None:
+    """Commit two outputs with per-file atomic replace and best-effort pair rollback.
+
+    The EPUB is installed last. A failure before that point cannot leave a newly named EPUB.
+    Existing outputs are moved to same-directory rollback paths and restored on any failure.
+    """
+    pairs = ((staged_qa, qa_path), (staged_epub, epub_path))
+    backups: dict[Path, Path] = {}
+    installed: list[Path] = []
+    try:
+        for _, destination in pairs:
+            if destination.exists():
+                backup = _reserve_backup(destination)
+                os.replace(destination, backup)
+                backups[destination] = backup
+                fsync_directory(destination.parent)
+        for staged, destination in pairs:
+            os.replace(staged, destination)
+            installed.append(destination)
+            fsync_directory(destination.parent)
+    except BaseException as commit_error:
+        rollback_errors: list[OSError] = []
+        for destination in reversed(installed):
+            try:
+                destination.unlink(missing_ok=True)
+            except OSError as exc:
+                rollback_errors.append(exc)
+        for destination, backup in backups.items():
+            try:
+                if backup.exists():
+                    os.replace(backup, destination)
+                    fsync_directory(destination.parent)
+            except OSError as exc:
+                rollback_errors.append(exc)
+        if rollback_errors:
+            raise OSError(
+                "output commit failed and rollback was incomplete: "
+                + "; ".join(str(error) for error in rollback_errors)
+            ) from commit_error
+        raise
+    else:
+        for backup in backups.values():
+            # The validated outputs are already atomically installed. A backup cleanup
+            # failure must not turn a successful conversion into a false failure while
+            # leaving a success-named EPUB behind.
+            with suppress(OSError):
+                backup.unlink(missing_ok=True)
+        for directory in {qa_path.parent, epub_path.parent}:
+            fsync_directory(directory)

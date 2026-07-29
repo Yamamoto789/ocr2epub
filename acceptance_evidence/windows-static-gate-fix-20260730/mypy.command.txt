@@ -1,0 +1,1 @@
+COMMAND: env PYTHONPATH=/opt/pyvenv/lib/python3.13/site-packages /mnt/data/ocr2epub-gate-uv/bin/mypy src tests tools

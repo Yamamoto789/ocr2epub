@@ -1,0 +1,1 @@
+COMMAND: /opt/pyvenv/bin/python -m pip wheel . --no-deps --no-build-isolation --wheel-dir /mnt/data/ocr2epub-wheel-repro-final

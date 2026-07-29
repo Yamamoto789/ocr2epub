@@ -1,0 +1,268 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import traceback
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .checks import check_epub
+from .config import ConversionConfig, load_toml_config, merge_config
+from .converter import convert_pdf
+from .errors import Ocr2EpubError
+from .inspector import inspect_pdf
+from .ocr import create_ocr_backend
+from .util import atomic_write_bytes, stable_json_bytes
+
+
+def _add_conversion_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--config", type=Path, help="TOML configuration file")
+    parser.add_argument("--qa-report", type=Path, help="QA JSON output path")
+    parser.add_argument("--title")
+    parser.add_argument("--author")
+    parser.add_argument("--language")
+    parser.add_argument("--page-progression", choices=("ltr", "rtl", "default"))
+    parser.add_argument("--pages", dest="page_expression", help="Page expression: all, 1-5,8")
+    parser.add_argument("--image-dpi", type=int)
+    parser.add_argument("--image-format", choices=("jpeg", "png"))
+    parser.add_argument("--image-mode", choices=("rgb", "gray"))
+    parser.add_argument("--jpeg-quality", type=int)
+    parser.add_argument("--image-source", choices=("auto", "render"))
+    parser.add_argument("--ocr-backend")
+    parser.add_argument("--ocr-languages", help="Tesseract language expression, e.g. chi_tra+eng")
+    parser.add_argument("--ocr-dpi", type=int)
+    parser.add_argument("--tesseract-psm", type=int)
+    parser.add_argument("--minimum-text-characters", type=int)
+    parser.add_argument("--quality-threshold", type=float)
+    parser.add_argument("--ocr-improvement-margin", type=float)
+    parser.add_argument("--blank-check-dpi", type=int)
+    parser.add_argument("--blank-ink-fraction", type=float)
+    parser.add_argument("--blank-standard-deviation", type=float)
+    parser.add_argument("--llm-provider", choices=("none", "command", "openai-compatible"))
+    parser.add_argument("--llm-command")
+    parser.add_argument("--llm-endpoint")
+    parser.add_argument("--llm-model")
+    parser.add_argument("--llm-api-key-env")
+    parser.add_argument(
+        "--llm-allowed-hosts",
+        help="Comma-separated HTTPS host allow-list for remote LLM review",
+    )
+    parser.add_argument("--llm-max-pages", type=int)
+    parser.add_argument("--llm-snippet-characters", type=int)
+    parser.add_argument("--llm-timeout-seconds", type=int)
+    parser.add_argument(
+        "--disable-ocr",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Do not run OCR fallback; low-quality pages remain flagged",
+    )
+    parser.add_argument(
+        "--force-ocr",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Run OCR even when embedded text is acceptable",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Replace existing EPUB and QA files atomically",
+    )
+    parser.add_argument(
+        "--progress",
+        choices=("human", "json", "quiet"),
+        default="human",
+        help="Progress output format",
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ocr2epub",
+        description=(
+            "Convert PDF pages to an EPUB 3 fixed-layout publication with a searchable "
+            "coordinate text layer and real OCR fallback."
+        ),
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--debug", action="store_true", help="Show tracebacks for unexpected errors"
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    convert = subparsers.add_parser("convert", help="Convert a PDF to fixed-layout EPUB 3")
+    convert.add_argument("input_pdf", type=Path)
+    convert.add_argument("output_epub", type=Path)
+    _add_conversion_options(convert)
+
+    inspect = subparsers.add_parser("inspect", help="Inspect every PDF page and emit JSON")
+    inspect.add_argument("input_pdf", type=Path)
+    inspect.add_argument("--output", type=Path, help="Write JSON to a file instead of stdout")
+    inspect.add_argument("--minimum-text-characters", type=int, default=12)
+    inspect.add_argument("--quality-threshold", type=float, default=0.72)
+    inspect.add_argument("--sample-characters", type=int, default=120)
+
+    check = subparsers.add_parser("check", help="Run internal EPUB ZIP/package/FXL contracts")
+    check.add_argument("epub", type=Path)
+    check.add_argument("--output", type=Path, help="Write JSON to a file instead of stdout")
+
+    doctor = subparsers.add_parser("doctor", help="Check runtime and local OCR dependencies")
+    doctor.add_argument("--ocr-backend", default="tesseract")
+    doctor.add_argument("--ocr-languages", default="eng")
+    doctor.add_argument("--tesseract-psm", type=int, default=3)
+    doctor.add_argument("--output", type=Path, help="Write JSON to a file instead of stdout")
+    return parser
+
+
+def _conversion_overrides(namespace: argparse.Namespace) -> dict[str, Any]:
+    names = (
+        "title",
+        "author",
+        "language",
+        "page_progression",
+        "page_expression",
+        "image_dpi",
+        "image_format",
+        "image_mode",
+        "jpeg_quality",
+        "image_source",
+        "ocr_backend",
+        "ocr_languages",
+        "ocr_dpi",
+        "tesseract_psm",
+        "disable_ocr",
+        "force_ocr",
+        "minimum_text_characters",
+        "quality_threshold",
+        "ocr_improvement_margin",
+        "blank_check_dpi",
+        "blank_ink_fraction",
+        "blank_standard_deviation",
+        "overwrite",
+        "llm_provider",
+        "llm_command",
+        "llm_endpoint",
+        "llm_model",
+        "llm_api_key_env",
+        "llm_allowed_hosts",
+        "llm_max_pages",
+        "llm_snippet_characters",
+        "llm_timeout_seconds",
+    )
+    return {name: getattr(namespace, name, None) for name in names}
+
+
+def _emit(payload: dict[str, Any], output: Path | None) -> None:
+    encoded = stable_json_bytes(payload)
+    if output is None:
+        sys.stdout.buffer.write(encoded)
+        return
+    atomic_write_bytes(output.expanduser().resolve(), encoded)
+    print(str(output), file=sys.stderr)
+
+
+def _progress_callback(
+    mode: str,
+) -> Callable[[dict[str, Any]], None] | None:
+    if mode == "quiet":
+        return None
+
+    def report(event: dict[str, Any]) -> None:
+        if mode == "json":
+            print(
+                json.dumps(event, ensure_ascii=False, sort_keys=True),
+                file=sys.stderr,
+                flush=True,
+            )
+            return
+        print(
+            "page "
+            f"{event['ordinal']}/{event['selected_count']} "
+            f"(PDF {event['page_number']}): "
+            f"text={event['source']} quality={event['quality']:.3f} "
+            f"image={event['image_strategy']} ocr={str(event['attempted_ocr']).lower()}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    return report
+
+
+def _run(namespace: argparse.Namespace) -> int:
+    if namespace.command == "convert":
+        base = load_toml_config(namespace.config) if namespace.config else ConversionConfig()
+        config = merge_config(base, _conversion_overrides(namespace))
+        result = convert_pdf(
+            namespace.input_pdf,
+            namespace.output_epub,
+            config=config,
+            qa_report_path=namespace.qa_report,
+            progress=_progress_callback(namespace.progress),
+        )
+        payload = {
+            "epub": str(result.epub_path),
+            "qa_report": str(result.qa_report_path),
+            "epub_contract": result.epub_contract,
+            "summary": result.qa_report["summary"],
+        }
+        sys.stdout.buffer.write(stable_json_bytes(payload))
+        return 0
+    if namespace.command == "inspect":
+        payload = inspect_pdf(
+            namespace.input_pdf.expanduser().resolve(),
+            minimum_text_characters=namespace.minimum_text_characters,
+            quality_threshold=namespace.quality_threshold,
+            sample_characters=namespace.sample_characters,
+        )
+        _emit(payload, namespace.output)
+        return 0
+    if namespace.command == "check":
+        payload = check_epub(namespace.epub.expanduser().resolve())
+        _emit(payload, namespace.output)
+        return 0 if bool(payload.get("valid")) else 3
+    if namespace.command == "doctor":
+        backend = create_ocr_backend(
+            namespace.ocr_backend,
+            languages=namespace.ocr_languages,
+            psm=namespace.tesseract_psm,
+        )
+        payload = {
+            "ocr": backend.check(),
+            "privacy": {
+                "network_required_for_conversion": False,
+                "api_key_required_for_conversion": False,
+            },
+        }
+        _emit(payload, namespace.output)
+        return 0
+    raise AssertionError(f"unknown command: {namespace.command}")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    namespace = parser.parse_args(argv)
+    try:
+        return _run(namespace)
+    except Ocr2EpubError as exc:
+        print(f"ocr2epub: error: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
+        print(f"ocr2epub: error: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("ocr2epub: interrupted", file=sys.stderr)
+        return 130
+    except Exception as exc:  # pragma: no cover - defensive CLI boundary
+        if namespace.debug:
+            traceback.print_exc()
+        else:
+            print(f"ocr2epub: unexpected error: {exc}", file=sys.stderr)
+            print("rerun with --debug for a traceback", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

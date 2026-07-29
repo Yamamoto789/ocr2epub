@@ -1,0 +1,1 @@
+COMMAND: env PYTHONPATH=src TERM=dumb timeout --signal=TERM --kill-after=10s 300s /opt/pyvenv/bin/python -m pytest -q --strict-config --strict-markers --basetemp /mnt/data/ocr2epub-static-fix-pytest

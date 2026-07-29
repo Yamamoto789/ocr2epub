@@ -1,0 +1,27 @@
+Archive:  /mnt/data/ocr2epub-final-windows-gate-delivery/ocr2epub-0.1.0/dist/ocr2epub-0.1.0-py3-none-any.whl
+    testing: ocr2epub/__init__.py     OK
+    testing: ocr2epub/__main__.py     OK
+    testing: ocr2epub/checks.py       OK
+    testing: ocr2epub/cli.py          OK
+    testing: ocr2epub/config.py       OK
+    testing: ocr2epub/converter.py    OK
+    testing: ocr2epub/epub.py         OK
+    testing: ocr2epub/errors.py       OK
+    testing: ocr2epub/inspector.py    OK
+    testing: ocr2epub/models.py       OK
+    testing: ocr2epub/pdf.py          OK
+    testing: ocr2epub/py.typed        OK
+    testing: ocr2epub/quality.py      OK
+    testing: ocr2epub/util.py         OK
+    testing: ocr2epub/llm/__init__.py   OK
+    testing: ocr2epub/llm/reviewer.py   OK
+    testing: ocr2epub/ocr/__init__.py   OK
+    testing: ocr2epub/ocr/base.py     OK
+    testing: ocr2epub/ocr/tesseract.py   OK
+    testing: ocr2epub-0.1.0.dist-info/licenses/LICENSE   OK
+    testing: ocr2epub-0.1.0.dist-info/METADATA   OK
+    testing: ocr2epub-0.1.0.dist-info/WHEEL   OK
+    testing: ocr2epub-0.1.0.dist-info/entry_points.txt   OK
+    testing: ocr2epub-0.1.0.dist-info/top_level.txt   OK
+    testing: ocr2epub-0.1.0.dist-info/RECORD   OK
+No errors detected in compressed data of /mnt/data/ocr2epub-final-windows-gate-delivery/ocr2epub-0.1.0/dist/ocr2epub-0.1.0-py3-none-any.whl.

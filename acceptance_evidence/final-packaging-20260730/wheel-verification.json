@@ -1,0 +1,179 @@
+{
+  "metadata": {
+    "entry_point_present": true,
+    "name": "ocr2epub",
+    "requires_python": ">=3.11",
+    "version": "0.1.0"
+  },
+  "reproducibility": {
+    "byte_identical": true,
+    "second_build_bytes": 56031,
+    "second_build_sha256": "6e5d1b271113b0959e1c18506a2bb391a62d8d1d9906c8b6720c2e0f0e782255"
+  },
+  "schema_version": "1.0",
+  "source_parity": {
+    "all_byte_identical": true,
+    "checked_files": 19,
+    "files": [
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/__init__.py",
+        "source_bytes": 160,
+        "source_sha256": "41c7fc4f508ed2f55f2e688d7f95a85ec6bf40d605a583f789e2fb6fb3481d60",
+        "wheel_bytes": 160,
+        "wheel_sha256": "41c7fc4f508ed2f55f2e688d7f95a85ec6bf40d605a583f789e2fb6fb3481d60"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/__main__.py",
+        "source_bytes": 115,
+        "source_sha256": "50fd328dfe5b5339a9958444940e9ce45b9764dbb7b130cc25f3a966ccb706a8",
+        "wheel_bytes": 115,
+        "wheel_sha256": "50fd328dfe5b5339a9958444940e9ce45b9764dbb7b130cc25f3a966ccb706a8"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/checks.py",
+        "source_bytes": 21964,
+        "source_sha256": "cde133ce469176c4f778e7851fd0d7775e35ed3fb282aa48c3e97eeaa28d8e43",
+        "wheel_bytes": 21964,
+        "wheel_sha256": "cde133ce469176c4f778e7851fd0d7775e35ed3fb282aa48c3e97eeaa28d8e43"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/cli.py",
+        "source_bytes": 9984,
+        "source_sha256": "90c7380022ec74241764a67a3de05b44e7ac6801b1bfe26312349a5040db030e",
+        "wheel_bytes": 9984,
+        "wheel_sha256": "90c7380022ec74241764a67a3de05b44e7ac6801b1bfe26312349a5040db030e"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/config.py",
+        "source_bytes": 7915,
+        "source_sha256": "ec166ce1ec992b2990f319fec7ac8291db60a24c26996f744156ece1fa50580e",
+        "wheel_bytes": 7915,
+        "wheel_sha256": "ec166ce1ec992b2990f319fec7ac8291db60a24c26996f744156ece1fa50580e"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/converter.py",
+        "source_bytes": 22615,
+        "source_sha256": "da6f8385257f2250848158dd983c54ec41dd9e661367a054a57639ccb94a94bf",
+        "wheel_bytes": 22615,
+        "wheel_sha256": "da6f8385257f2250848158dd983c54ec41dd9e661367a054a57639ccb94a94bf"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/epub.py",
+        "source_bytes": 16067,
+        "source_sha256": "5465d8ebc4b40493283bca39d3b64532bd7b498639b8683462dd80fbbfab769d",
+        "wheel_bytes": 16067,
+        "wheel_sha256": "5465d8ebc4b40493283bca39d3b64532bd7b498639b8683462dd80fbbfab769d"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/errors.py",
+        "source_bytes": 734,
+        "source_sha256": "1bbf1110f40716e3e4b63c3bf55468d904b967afb80292a53e63b382fd0a3c3b",
+        "wheel_bytes": 734,
+        "wheel_sha256": "1bbf1110f40716e3e4b63c3bf55468d904b967afb80292a53e63b382fd0a3c3b"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/inspector.py",
+        "source_bytes": 3331,
+        "source_sha256": "8b910413ed1845d06f0a555bb902bb985354f44021765157d69b74cc88c38a05",
+        "wheel_bytes": 3331,
+        "wheel_sha256": "8b910413ed1845d06f0a555bb902bb985354f44021765157d69b74cc88c38a05"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/llm/__init__.py",
+        "source_bytes": 115,
+        "source_sha256": "688f6979af37ead325d8c9704d4b431a5ad0fffb8b378cd16f0cf2309daddb54",
+        "wheel_bytes": 115,
+        "wheel_sha256": "688f6979af37ead325d8c9704d4b431a5ad0fffb8b378cd16f0cf2309daddb54"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/llm/reviewer.py",
+        "source_bytes": 13648,
+        "source_sha256": "0e88e86c138f0c0de19f1dc8a2f2b19d271d066af1570aa8b147eaa3459b882f",
+        "wheel_bytes": 13648,
+        "wheel_sha256": "0e88e86c138f0c0de19f1dc8a2f2b19d271d066af1570aa8b147eaa3459b882f"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/models.py",
+        "source_bytes": 3216,
+        "source_sha256": "b8f7e94c3eb0c60eb92b164819becff46673186224d7d43e38426db57dbd7135",
+        "wheel_bytes": 3216,
+        "wheel_sha256": "b8f7e94c3eb0c60eb92b164819becff46673186224d7d43e38426db57dbd7135"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/ocr/__init__.py",
+        "source_bytes": 193,
+        "source_sha256": "c79358581967afcef3889f7a5d13d5a835b97c693230bf76b6f378ae5d946ac2",
+        "wheel_bytes": 193,
+        "wheel_sha256": "c79358581967afcef3889f7a5d13d5a835b97c693230bf76b6f378ae5d946ac2"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/ocr/base.py",
+        "source_bytes": 1064,
+        "source_sha256": "a71834232efb28c93893f2d83a1a1bf31cd1cc0f92c681d9c3383326a380a56a",
+        "wheel_bytes": 1064,
+        "wheel_sha256": "a71834232efb28c93893f2d83a1a1bf31cd1cc0f92c681d9c3383326a380a56a"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/ocr/tesseract.py",
+        "source_bytes": 8447,
+        "source_sha256": "b48d7de634920d41de8b20096e1f2dfaf67fa1a47e4939c5dcf637245ab93a2f",
+        "wheel_bytes": 8447,
+        "wheel_sha256": "b48d7de634920d41de8b20096e1f2dfaf67fa1a47e4939c5dcf637245ab93a2f"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/pdf.py",
+        "source_bytes": 17714,
+        "source_sha256": "a0a90c88ec42f541d8c95795def4c66a3e1b2617bbaf98f9aa57574dc3967f3b",
+        "wheel_bytes": 17714,
+        "wheel_sha256": "a0a90c88ec42f541d8c95795def4c66a3e1b2617bbaf98f9aa57574dc3967f3b"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/py.typed",
+        "source_bytes": 0,
+        "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "wheel_bytes": 0,
+        "wheel_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/quality.py",
+        "source_bytes": 7895,
+        "source_sha256": "e44571ee24ba0f006db2f385d4f212865480ca9eb684c03f6a6888c850893548",
+        "wheel_bytes": 7895,
+        "wheel_sha256": "e44571ee24ba0f006db2f385d4f212865480ca9eb684c03f6a6888c850893548"
+      },
+      {
+        "byte_identical": true,
+        "path": "ocr2epub/util.py",
+        "source_bytes": 5758,
+        "source_sha256": "3425442729d8c8864de5b6a868e77731a9bef26ddec2870618f10ca3205ac865",
+        "wheel_bytes": 5758,
+        "wheel_sha256": "3425442729d8c8864de5b6a868e77731a9bef26ddec2870618f10ca3205ac865"
+      }
+    ]
+  },
+  "wheel": {
+    "bytes": 56031,
+    "path": "dist/ocr2epub-0.1.0-py3-none-any.whl",
+    "sha256": "6e5d1b271113b0959e1c18506a2bb391a62d8d1d9906c8b6720c2e0f0e782255",
+    "zip_integrity": "pass",
+    "zip_member_count": 25
+  }
+}

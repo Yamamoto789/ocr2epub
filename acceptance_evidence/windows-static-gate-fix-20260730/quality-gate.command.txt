@@ -1,0 +1,1 @@
+COMMAND: env PYTHONPATH=src /opt/pyvenv/bin/python tools/quality_gate.py --root . --json acceptance_evidence/windows-static-gate-fix-20260730/quality-gate.json

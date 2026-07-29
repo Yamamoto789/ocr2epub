@@ -1,0 +1,55 @@
+{
+  "date": "2026-07-30",
+  "full_conversion_executed": false,
+  "gates_reexecuted_during_packaging": false,
+  "manifest_policy": {
+    "algorithm": "SHA-256",
+    "covers": "all files in the delivered project directory except the manifest itself",
+    "ordering": "lexicographic POSIX relative path",
+    "path": "PROJECT_MANIFEST.sha256"
+  },
+  "previously_executed_gate_results": {
+    "black_check": "pass: executable reported 0.1.dev1+g423444251; 30 files unchanged",
+    "compileall": "pass: exit 0, no output",
+    "mypy": "pass: executable reported 2.2.0+dev.d67a13887480ac9a06523139167a4f772c5cb49f; no issues in 30 source files",
+    "pytest": "pass: 37 passed in 6.91s",
+    "quality_gate": "pass: 42 files, 30 Python files, 0 findings",
+    "quality_gate_regression": "pass: 2 passed in 0.05s",
+    "ruff_check": "pass: Ruff 0.16.0, All checks passed",
+    "ruff_format_check": "pass: 30 files already formatted",
+    "tabnanny": "pass: exit 0, no output"
+  },
+  "schema_version": "1.1",
+  "scope": "Packaging completion only; no source, test, OCR, or conversion rerun.",
+  "source_gate_evidence": "acceptance_evidence/windows-static-gate-fix-20260730",
+  "staging_cleanup": {
+    "excluded_transient_directories": [
+      "*.egg-info",
+      ".git",
+      ".mypy_cache",
+      ".pytest_cache",
+      ".ruff_cache",
+      ".venv",
+      "__pycache__",
+      "build"
+    ],
+    "source_or_test_files_changed": false
+  },
+  "wheel": {
+    "bytes": 56031,
+    "evidence_files": [
+      "acceptance_evidence/final-packaging-20260730/wheel-build.command.txt",
+      "acceptance_evidence/final-packaging-20260730/wheel-build.stdout.txt",
+      "acceptance_evidence/final-packaging-20260730/wheel-build.stderr.txt",
+      "acceptance_evidence/final-packaging-20260730/wheel-build.exit-code.txt",
+      "acceptance_evidence/final-packaging-20260730/wheel-unzip-test.txt",
+      "acceptance_evidence/final-packaging-20260730/wheel-reproducibility.txt",
+      "acceptance_evidence/final-packaging-20260730/wheel-verification.json"
+    ],
+    "path": "dist/ocr2epub-0.1.0-py3-none-any.whl",
+    "reproducibility": "pass: second build byte-identical",
+    "sha256": "6e5d1b271113b0959e1c18506a2bb391a62d8d1d9906c8b6720c2e0f0e782255",
+    "source_parity": "pass: 19 packaged source files byte-identical",
+    "zip_integrity": "pass"
+  }
+}

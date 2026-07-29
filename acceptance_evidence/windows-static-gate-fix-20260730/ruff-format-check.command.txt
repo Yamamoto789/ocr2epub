@@ -1,0 +1,1 @@
+COMMAND: /mnt/data/ocr2epub-gate-uv/bin/ruff format --check src tests tools

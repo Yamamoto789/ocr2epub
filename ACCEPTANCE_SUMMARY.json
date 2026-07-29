@@ -1,0 +1,449 @@
+{
+  "acceptance_date": "2026-07-30",
+  "atomic_failure": {
+    "existing_outputs_preserved": true,
+    "no_partial_new_outputs": true,
+    "no_partial_or_rollback_files_left": true
+  },
+  "final_packaging_completion_2026_07_30": {
+    "date": "2026-07-30",
+    "full_conversion_executed": false,
+    "gates_reexecuted_during_packaging": false,
+    "manifest_policy": {
+      "algorithm": "SHA-256",
+      "covers": "all files in the delivered project directory except the manifest itself",
+      "ordering": "lexicographic POSIX relative path",
+      "path": "PROJECT_MANIFEST.sha256"
+    },
+    "previously_executed_gate_results": {
+      "black_check": "pass: executable reported 0.1.dev1+g423444251; 30 files unchanged",
+      "compileall": "pass: exit 0, no output",
+      "mypy": "pass: executable reported 2.2.0+dev.d67a13887480ac9a06523139167a4f772c5cb49f; no issues in 30 source files",
+      "pytest": "pass: 37 passed in 6.91s",
+      "quality_gate": "pass: 42 files, 30 Python files, 0 findings",
+      "quality_gate_regression": "pass: 2 passed in 0.05s",
+      "ruff_check": "pass: Ruff 0.16.0, All checks passed",
+      "ruff_format_check": "pass: 30 files already formatted",
+      "tabnanny": "pass: exit 0, no output"
+    },
+    "schema_version": "1.1",
+    "scope": "Packaging completion only; no source, test, OCR, or conversion rerun.",
+    "source_gate_evidence": "acceptance_evidence/windows-static-gate-fix-20260730",
+    "staging_cleanup": {
+      "excluded_transient_directories": [
+        "*.egg-info",
+        ".git",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".venv",
+        "__pycache__",
+        "build"
+      ],
+      "source_or_test_files_changed": false
+    },
+    "wheel": {
+      "bytes": 56031,
+      "evidence_files": [
+        "acceptance_evidence/final-packaging-20260730/wheel-build.command.txt",
+        "acceptance_evidence/final-packaging-20260730/wheel-build.stdout.txt",
+        "acceptance_evidence/final-packaging-20260730/wheel-build.stderr.txt",
+        "acceptance_evidence/final-packaging-20260730/wheel-build.exit-code.txt",
+        "acceptance_evidence/final-packaging-20260730/wheel-unzip-test.txt",
+        "acceptance_evidence/final-packaging-20260730/wheel-reproducibility.txt",
+        "acceptance_evidence/final-packaging-20260730/wheel-verification.json"
+      ],
+      "path": "dist/ocr2epub-0.1.0-py3-none-any.whl",
+      "reproducibility": "pass: second build byte-identical",
+      "sha256": "6e5d1b271113b0959e1c18506a2bb391a62d8d1d9906c8b6720c2e0f0e782255",
+      "source_parity": "pass: 19 packaged source files byte-identical",
+      "zip_integrity": "pass"
+    }
+  },
+  "full_conversion": {
+    "executed": false,
+    "reason": "Explicitly excluded by the continuation instruction; all-page inspection only."
+  },
+  "full_pdf_inspection": {
+    "bookmark_count": 66,
+    "embedded_character_total": 879500,
+    "executed": true,
+    "note": "Inspection only: no EPUB full conversion and no full-book OCR were run.",
+    "ocr_candidate_pages": 28,
+    "pages_inspected": 1232,
+    "pages_with_embedded_text": 1204,
+    "pages_with_full_page_image": 1232
+  },
+  "gates": {
+    "compileall": "pass: exit 0, no output (latest static-gate follow-up)",
+    "coverage": {
+      "passed": 31,
+      "percent": "73",
+      "seconds": 7.82,
+      "status": "pass"
+    },
+    "custom_format_static_type": "pass: 42 files, 30 Python files, 0 findings; not equivalent to Mypy/Pyright",
+    "epub_contract_pytest": {
+      "passed": 2,
+      "status": "pass"
+    },
+    "epubcheck_5_3_0": {
+      "reason": "No local epubcheck command or JAR; no installation attempted.",
+      "status": "not_run"
+    },
+    "integration": {
+      "deselected": 28,
+      "passed": 3,
+      "status": "pass"
+    },
+    "llm_privacy_structured": {
+      "deselected": 4,
+      "passed": 3,
+      "status": "pass"
+    },
+    "pip_check": {
+      "return_code": 1,
+      "status": "global_environment_conflict_unrelated_to_project",
+      "stdout": "moviepy 2.2.1 has requirement pillow<12.0,>=9.2.0, but you have pillow 12.2.0."
+    },
+    "pytest": {
+      "command": "python -m pytest -q --strict-config --strict-markers",
+      "passed": 37,
+      "seconds": 6.91,
+      "status": "pass"
+    },
+    "standard_dev_tools": {
+      "black": {
+        "check": "pass",
+        "version_reported_by_executable": "0.1.dev1+g423444251"
+      },
+      "mypy": {
+        "check": "pass",
+        "scope": "src tests tools",
+        "version_reported_by_executable": "2.2.0+dev.d67a13887480ac9a06523139167a4f772c5cb49f"
+      },
+      "ruff": {
+        "check": "pass",
+        "format_check": "pass",
+        "version": "0.16.0"
+      },
+      "status": "pass_for_executed_tools"
+    },
+    "tabnanny": "pass: exit 0, no output (latest static-gate follow-up)"
+  },
+  "input": {
+    "handoff_zip_bytes": 45317619,
+    "handoff_zip_integrity": "pass",
+    "handoff_zip_sha256": "f0d9436395b13efbca13db12ee7277fbbe6e81058418a05fa58dd9ead2253db8",
+    "test_pdf_bytes": 45802070,
+    "test_pdf_pages": 1232,
+    "test_pdf_sha256": "a918f84664dd7b3379cdf952d629c3f5dffa8d5e2f498dacfb53bde7a6341fdb"
+  },
+  "offline_wheel": {
+    "bytes": 56031,
+    "path": "dist/ocr2epub-0.1.0-py3-none-any.whl",
+    "sha256": "6e5d1b271113b0959e1c18506a2bb391a62d8d1d9906c8b6720c2e0f0e782255",
+    "zip_integrity": "pass"
+  },
+  "real_tesseract_image_only_e2e": {
+    "attempted_ocr": true,
+    "contract_valid": true,
+    "coordinate_layer_present": true,
+    "epub": {
+      "bytes": 40745,
+      "sha256": "1e82377670d45aa620d451f0acf4ac4c6bf16c4ef9e7f5a6e41e44ee9317d4dc"
+    },
+    "fixture_embedded_image_count": 1,
+    "fixture_extractable_text_characters": 0,
+    "languages_available": 161,
+    "mean_confidence": 95.6418,
+    "ocr_characters": 65,
+    "ocr_words": 11,
+    "qa": {
+      "bytes": 5992,
+      "sha256": "ea3e46eb1b289d840d03b8a72c6e0df9d805b953fbd8052d6ff5c542ff110a91"
+    },
+    "recognized_text": "REAL TESSERACT OCR YEAR 2026 IMAGE ONLY PDF COORDINATE TEXT LAYER",
+    "reference_similarity": 1.0,
+    "selected_source": "ocr",
+    "tesseract_version": "tesseract 5.5.0"
+  },
+  "representative_attached_pdf_e2e": {
+    "contract_valid": true,
+    "coordinate_roundtrip": {
+      "all_text_sequences_exact": true,
+      "global_max_error_points": 0.0004733638164111653
+    },
+    "coordinate_spans": 90,
+    "epub": {
+      "bytes": 515091,
+      "sha256": "410ad8308c4ed757392a59d9f840afe52e52af4f8b18a5530fa0618205ac4111"
+    },
+    "page_decisions": {
+      "1": {
+        "attempted_ocr": true,
+        "image_strategy": "rendered",
+        "selected_score": 0.825,
+        "source": "ocr",
+        "visual_blank": false
+      },
+      "12": {
+        "attempted_ocr": false,
+        "image_strategy": "embedded",
+        "selected_score": 1.0,
+        "source": "none",
+        "visual_blank": true
+      },
+      "1232": {
+        "attempted_ocr": false,
+        "image_strategy": "embedded",
+        "selected_score": 1.0,
+        "source": "embedded",
+        "visual_blank": null
+      },
+      "800": {
+        "attempted_ocr": false,
+        "image_strategy": "embedded",
+        "selected_score": 1.0,
+        "source": "embedded",
+        "visual_blank": null
+      },
+      "9": {
+        "attempted_ocr": false,
+        "image_strategy": "embedded",
+        "selected_score": 1.0,
+        "source": "embedded",
+        "visual_blank": null
+      }
+    },
+    "pages": [
+      1,
+      9,
+      12,
+      800,
+      1232
+    ],
+    "qa": {
+      "bytes": 17484,
+      "sha256": "8bac5f934a9e062256383795e628af9e1b7eea298e7ecee87b77bb4f5a59856c"
+    },
+    "unique_page_images": 5,
+    "visual_fidelity": {
+      "all_pages_pass_thresholds": true,
+      "pages": [
+        {
+          "mean_absolute_channel_error_0_255": 1.232583199347018,
+          "page_number": 1,
+          "pixels_with_max_channel_error_le_8_fraction": 0.9990377131234625
+        },
+        {
+          "mean_absolute_channel_error_0_255": 1.0640094765727532,
+          "page_number": 9,
+          "pixels_with_max_channel_error_le_8_fraction": 0.9660039315277849
+        },
+        {
+          "mean_absolute_channel_error_0_255": 0.0,
+          "page_number": 12,
+          "pixels_with_max_channel_error_le_8_fraction": 1.0
+        },
+        {
+          "mean_absolute_channel_error_0_255": 4.656204999446147,
+          "page_number": 800,
+          "pixels_with_max_channel_error_le_8_fraction": 0.9060938869674977
+        },
+        {
+          "mean_absolute_channel_error_0_255": 3.3694267690132254,
+          "page_number": 1232,
+          "pixels_with_max_channel_error_le_8_fraction": 0.9271888474524814
+        }
+      ]
+    }
+  },
+  "reproducibility": {
+    "epub_byte_identical": true,
+    "qa_byte_identical": true
+  },
+  "resume_validation_2026_07_30": {
+    "date": "2026-07-30",
+    "diagnosis": {
+      "conclusion": "The durable evidence does not support an accidental full-book conversion or a nonfunctional --pages option. The likely failure mode was an outer execution/session stall compounded by duplicate orphan OCR jobs, but this remains an evidence-based inference rather than a proven reconstruction.",
+      "exact_interrupted_command_log_found": false,
+      "full_book_conversion_evidence_found": false,
+      "observed_background_contention": "During recovery, orphaned page-limited validation processes were observed, including duplicate one-page Tesseract jobs from final-round-20260730 and limited-run-20260730. No all-page conversion process was observed. The exact 30-minute invocation cannot be reconstructed because it left no durable command/log.",
+      "page_parameter_implementation": "pass: convert_pdf iterates only parsed selected_pages"
+    },
+    "full_conversion": {
+      "executed": false,
+      "note": "The 1,232-page full EPUB conversion was not run in this resumed validation."
+    },
+    "gates": {
+      "compileall_exit": 0,
+      "epubcheck_5_3_0": "not run: executable not available on PATH; no installation or network search performed",
+      "pytest_exit": 0,
+      "pytest_result": "...............................                                          [100%]\n31 passed in 11.14s",
+      "quality_gate": {
+        "format": {
+          "finding_count": 0,
+          "status": "pass"
+        },
+        "static": {
+          "finding_count": 0,
+          "status": "pass"
+        },
+        "type": {
+          "finding_count": 0,
+          "status": "pass"
+        }
+      },
+      "quality_gate_exit": 0,
+      "standard_dev_tools": [
+        "ruff=unavailable",
+        "black=unavailable",
+        "mypy=unavailable",
+        "pyright=unavailable",
+        "pyflakes=unavailable",
+        "flake8=unavailable",
+        "pylint=unavailable",
+        "basedpyright=unavailable",
+        "isort=unavailable",
+        "epubcheck=unavailable",
+        "java=/usr/bin/java",
+        "tesseract=/usr/bin/tesseract"
+      ],
+      "tabnanny_exit": 0
+    },
+    "historical_test_note": "No surviving sandbox log contains the literal text \"16 passed\". Existing evidence directories were preserved; the current complete suite independently records 31 passed.",
+    "project_integrity": {
+      "note": "No source defect was found in the resumed validation; only the validation interpreter was corrected from the empty project .venv to the already available /opt/pyvenv/bin/python.",
+      "required_paths_checked": 24,
+      "required_paths_missing": 0,
+      "source_change_required": false
+    },
+    "real_text_smoke": {
+      "attempted_ocr": {
+        "2": false,
+        "50": false,
+        "600": false
+      },
+      "check_exit": 0,
+      "command": "PYTHONPATH=src timeout --signal=TERM --kill-after=10s 300s /opt/pyvenv/bin/python -m ocr2epub convert /mnt/data/ocr2epub-work/input/source.pdf /mnt/data/ocr2epub-work/final-evidence/resume-20260730/real-text-3page/real-text-3page.epub --qa-report /mnt/data/ocr2epub-work/final-evidence/resume-20260730/real-text-3page/real-text-3page.qa.json --pages 2,50,600 --language zh-Hant --ocr-languages chi_tra+eng --disable-ocr --image-dpi 120 --image-source auto --progress json",
+      "contract_errors": [],
+      "contract_valid": true,
+      "convert_exit": 0,
+      "coordinate_spans": 164,
+      "elapsed_seconds": 6.87,
+      "epub": {
+        "bytes": 337768,
+        "sha256": "d3a5d844be26b91e3e261181fcaa43a419e107b670f3b8c0b2e9710e25a85d77"
+      },
+      "input_pages": 1232,
+      "qa": {
+        "bytes": 11853,
+        "sha256": "da1a0e63395f33beee2286ecb3a76dfc7f73a6ddfc8501d4b2467a28f5375740"
+      },
+      "reported_selected_pages": 3,
+      "selected_pages": [
+        2,
+        50,
+        600
+      ],
+      "sources": {
+        "2": "embedded",
+        "50": "embedded",
+        "600": "embedded"
+      },
+      "timeout_seconds": 300,
+      "unzip_test_exit": 0
+    },
+    "schema_version": "1.0",
+    "tesseract_smoke": {
+      "attempted_ocr": true,
+      "check_exit": 0,
+      "command": "PYTHONPATH=src timeout --signal=TERM --kill-after=10s 300s /opt/pyvenv/bin/python -m ocr2epub convert /mnt/data/ocr2epub-work/acceptance-evidence/ocr/image-only.pdf /mnt/data/ocr2epub-work/final-evidence/resume-20260730/tesseract-1page/tesseract-1page.epub --qa-report /mnt/data/ocr2epub-work/final-evidence/resume-20260730/tesseract-1page/tesseract-1page.qa.json --pages 1 --language en --ocr-languages eng --tesseract-psm 6 --ocr-dpi 220 --image-dpi 96 --minimum-text-characters 5 --progress json",
+      "contract_errors": [],
+      "contract_valid": true,
+      "convert_exit": 0,
+      "elapsed_seconds": 4.19,
+      "epub": {
+        "bytes": 40744,
+        "sha256": "9f785da4a3db5bba9abd21c3f8318213c2d881799883d741fe1f81cf64c5cbad"
+      },
+      "fixture": {
+        "bytes": 58224,
+        "embedded_image_count": 1,
+        "extractable_text_characters": 0,
+        "sha256": "e66083eaf3d8c9449a411a30c1d13731608477c3452b3d653dc8dd63769b8da1"
+      },
+      "ocr_characters": 65,
+      "ocr_mean_confidence": 95.64179172727273,
+      "ocr_words": 11,
+      "qa": {
+        "bytes": 5989,
+        "sha256": "416a8d5339b274043f7aa7d0977412805da096aec8230c1ee3ab9310615f430a"
+      },
+      "sample": "REAL TESSERACT OCR YEAR 2026 IMAGE ONLY PDF COORDINATE TEXT LAYER",
+      "selected_pages": [
+        1
+      ],
+      "source": "ocr",
+      "timeout_seconds": 300,
+      "unzip_test_exit": 0
+    }
+  },
+  "schema_version": "1.1",
+  "status": "accepted_with_explicit_unexecuted_external_and_full_conversion_gates",
+  "windows_compatibility_patch_2026_07_30": {
+    "full_book_conversion": "not run",
+    "linux_validation": {
+      "compileall": "pass",
+      "pytest": "pass: 35 passed in 10.04s",
+      "pytest_invocation_note": "The first sandbox invocation lacked PYTHONPATH=src and failed during collection; the corrected source-tree invocation passed.",
+      "python": "3.13.5",
+      "quality_gate": "pass: 39 files, 28 Python files, 0 findings",
+      "ruff_check": "pass: Ruff 0.16.0, All checks passed",
+      "ruff_format_check": "pass: 28 files already formatted",
+      "tabnanny": "pass"
+    },
+    "not_run_in_sandbox": {
+      "black": "not run in sandbox per instruction; delegated to independent local validation",
+      "mypy": "not run in sandbox per instruction; delegated to independent local validation"
+    },
+    "scope": [
+      "Cross-platform durable file fsync using a writable descriptor while propagating sync failures.",
+      "Windows CRT-compatible command-line parsing with shell=False and no shell metacharacter execution.",
+      "Ruff/Black-compatible mechanical cleanup and strict-Mypy support with bounded third-party configuration."
+    ]
+  },
+  "windows_static_gate_followup_2026_07_30": {
+    "core_changes": [
+      "Safely convert IndentationError/TokenError locations to a positive int.",
+      "Bound top-level tmp/resource exclusions while retaining nested source scanning.",
+      "Patch the standard os.fsync object in regression tests.",
+      "Add bounded-exclusion and TokenError-line regression tests.",
+      "Add tools/__init__.py to give Mypy one canonical tools.quality_gate module name."
+    ],
+    "evidence_directory": "acceptance_evidence/windows-static-gate-fix-20260730",
+    "full_book_conversion": "not run",
+    "sandbox_validation": {
+      "black_check": "pass: executable reported 0.1.dev1+g423444251; 30 files would be left unchanged",
+      "compileall": "pass: exit 0, no output",
+      "mypy": "pass: executable reported 2.2.0+dev.d67a13887480ac9a06523139167a4f772c5cb49f; no issues in 30 source files",
+      "pytest": "pass: 37 passed in 6.91s",
+      "python": "3.13.5",
+      "quality_gate": "pass: 42 files, 30 Python files, 0 findings",
+      "quality_gate_regression": "pass: 2 passed in 0.05s",
+      "ruff_check": "pass: Ruff 0.16.0, All checks passed",
+      "ruff_format_check": "pass: 30 files already formatted",
+      "tabnanny": "pass: exit 0, no output"
+    },
+    "scope": "Minimal correction of the independent Windows static-gate findings only.",
+    "wheel": {
+      "bytes": 56031,
+      "path": "dist/ocr2epub-0.1.0-py3-none-any.whl",
+      "reproducible_build": true,
+      "sha256": "6e5d1b271113b0959e1c18506a2bb391a62d8d1d9906c8b6720c2e0f0e782255",
+      "source_parity": "pass",
+      "zip_integrity": "pass"
+    }
+  }
+}

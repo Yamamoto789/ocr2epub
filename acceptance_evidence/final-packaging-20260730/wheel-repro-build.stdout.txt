@@ -1,0 +1,9 @@
+Processing /mnt/data/ocr2epub-final-windows-gate-delivery/ocr2epub-0.1.0
+  Preparing metadata (pyproject.toml): started
+  Preparing metadata (pyproject.toml): finished with status 'done'
+Building wheels for collected packages: ocr2epub
+  Building wheel for ocr2epub (pyproject.toml): started
+  Building wheel for ocr2epub (pyproject.toml): finished with status 'done'
+  Created wheel for ocr2epub: filename=ocr2epub-0.1.0-py3-none-any.whl size=56031 sha256=6e5d1b271113b0959e1c18506a2bb391a62d8d1d9906c8b6720c2e0f0e782255
+  Stored in directory: /tmp/pip-ephem-wheel-cache-0qrxdlsn/wheels/e8/6b/52/c0742269c8f26b6bfb1c5a7e62d2875ed26f1adcd94709b7af
+Successfully built ocr2epub

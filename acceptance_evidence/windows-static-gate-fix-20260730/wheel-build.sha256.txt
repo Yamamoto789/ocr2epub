@@ -1,0 +1,1 @@
+200e222bd4f147fc2dbdfc0b1c1b04bcc7f5fc364272ff25aed84c633c8ac93d  dist/ocr2epub-0.1.0-py3-none-any.whl

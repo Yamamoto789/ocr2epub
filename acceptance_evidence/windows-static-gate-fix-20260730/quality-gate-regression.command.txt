@@ -1,0 +1,1 @@
+COMMAND: env PYTHONPATH=src TERM=dumb /opt/pyvenv/bin/python -m pytest -q tests/test_quality_gate.py --basetemp /mnt/data/ocr2epub-quality-gate-regression-pytest

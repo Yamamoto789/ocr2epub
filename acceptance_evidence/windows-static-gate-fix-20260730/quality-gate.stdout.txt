@@ -1,0 +1,27 @@
+{
+  "files_checked": 42,
+  "findings": [],
+  "gates": {
+    "format": {
+      "finding_count": 0,
+      "status": "pass"
+    },
+    "static": {
+      "finding_count": 0,
+      "status": "pass"
+    },
+    "type": {
+      "finding_count": 0,
+      "status": "pass"
+    }
+  },
+  "limitations": [
+    "The type gate verifies annotation completeness and runtime resolution; it does not perform whole-program type inference equivalent to Mypy or Pyright.",
+    "Standard Black/Ruff/Mypy commands remain configured in pyproject.toml and should be run in ordinary development environments."
+  ],
+  "platform": "posix",
+  "python": "3.13.5",
+  "python_files_checked": 30,
+  "root": "/mnt/data/ocr2epub-windows-gate-fix/ocr2epub-0.1.0",
+  "schema_version": "1.0"
+}

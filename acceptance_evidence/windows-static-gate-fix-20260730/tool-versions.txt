@@ -1,0 +1,7 @@
+Python 3.13.5
+ruff 0.16.0
+python -m black, 0.1.dev1+g423444251 (compiled: no)
+Python (CPython) 3.13.5
+mypy 2.2.0+dev.d67a13887480ac9a06523139167a4f772c5cb49f (compiled: yes)
+pytest 9.0.2
+tesseract 5.5.0

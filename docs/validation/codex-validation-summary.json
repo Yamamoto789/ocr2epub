@@ -1,0 +1,68 @@
+{
+  "schema_version": "1.0",
+  "date": "2026-07-30",
+  "chatgpt_pro_conversation": "https://chatgpt.com/c/6a6a4124-67d8-83ec-8be7-b34bd6e76160",
+  "baseline": {
+    "git_repository_present": false,
+    "source_files_present": false,
+    "pdf_bytes": 45802070,
+    "pdf_sha256": "A918F84664DD7B3379CDF952D629C3F5DFFA8D5E2F498DACFB53BDE7A6341FDB",
+    "handoff_zip_bytes": 45317619,
+    "handoff_zip_sha256": "F0D9436395B13EFBCA13DB12EE7277FBBE6E81058418A05FA58DD9EAD2253DB8"
+  },
+  "pro_final_delivery": {
+    "project_zip_bytes": 212051,
+    "project_zip_sha256": "4B83DAF2A538A30860AF81C1CA3AA72DDF73541BF5BD621533DF2A0186498BA2",
+    "zip_members": 116,
+    "manifest_records": 115,
+    "manifest_bytes": 15013,
+    "manifest_sha256": "D8DA3D6C2BC6FE177BDB20E46572D888671DF6C7690625E1FAD84FD21DFDCA97",
+    "wheel_bytes": 56031,
+    "wheel_sha256": "6E5D1B271113B0959E1C18506A2BB391A62D8D1D9906C8B6720C2E0F0E782255"
+  },
+  "full_pdf_inspection": {
+    "pages": 1232,
+    "pages_with_embedded_text": 1204,
+    "ocr_candidate_pages": 28,
+    "pages_with_full_page_image": 1232,
+    "bookmarks": 66,
+    "embedded_character_total": 879499
+  },
+  "windows_gates": {
+    "quality_gate_files": 44,
+    "quality_gate_python_files": 30,
+    "quality_gate_findings": 0,
+    "compileall": "pass",
+    "tabnanny": "pass",
+    "ruff_check": "pass",
+    "ruff_format_files": 30,
+    "black_files": 30,
+    "mypy_files": 30,
+    "mypy_issues": 0,
+    "pytest_passed": 37,
+    "pytest_seconds": 2.90,
+    "pip_check": "pass",
+    "rebuilt_wheel_bytes": 56076,
+    "rebuilt_wheel_sha256": "B88A25AC51DC98C1FF5E1373213D27D1B055C3B73E82E544707213BC8AF616E8",
+    "pro_wheel_isolated_install": "pass"
+  },
+  "representative_outputs": {
+    "embedded_epub_sha256": "22046E042B06665F2F390C44F68E5AF9DC9556BF459B4EC517218EA3D265A015",
+    "embedded_pages": [2, 50, 600],
+    "embedded_coordinate_spans": 164,
+    "ocr_epub_sha256": "83A262FFB535956A13D7FDB41F100B418B244BE38B028FA21D2ECE215AC66D46",
+    "ocr_coordinate_spans": 568,
+    "ocr_mean_confidence": 87.9267,
+    "internal_contract_errors": 0,
+    "internal_contract_warnings": 0,
+    "epubcheck_errors": 0,
+    "epubcheck_warnings": 0
+  },
+  "not_run": [
+    "1232-page full conversion",
+    "real remote LLM API request",
+    "commercial reader compatibility matrix",
+    "deployment",
+    "database migration"
+  ]
+}
