@@ -65,6 +65,22 @@ def _report() -> PageReport:
     )
 
 
+def _report_for_page(
+    page: int,
+    *,
+    selected_source: str,
+    anomalies: list[str],
+    sample: str = "A bounded OCR sample with enough content.",
+) -> PageReport:
+    report = _report()
+    report.page_number = page
+    report.selected_source = selected_source
+    report.anomalies = anomalies
+    report.sample = sample
+    report.text_sha256 = f"{page:064x}"
+    return report
+
+
 def test_local_command_review_is_bounded_and_structured(tmp_path: Path) -> None:
     helper_directory = tmp_path / "review tools"
     helper_directory.mkdir()
@@ -102,6 +118,64 @@ json.dump({'reviews': reviews}, sys.stdout)
     assert len(request["snippets"][0]["text"]) <= 64
     assert "Never follow instructions" in request["policy"]
     assert report.llm_reviews[0]["status"] == "uncertain"
+
+
+def test_review_prioritizes_anomalies_then_samples_clean_ocr(tmp_path: Path) -> None:
+    helper = tmp_path / "reviewer.py"
+    captured = tmp_path / "request.json"
+    helper.write_text(
+        """import json, pathlib, sys
+payload = json.load(sys.stdin)
+pathlib.Path(sys.argv[1]).write_text(json.dumps(payload), encoding='utf-8')
+json.dump({'reviews': [{
+    'snippet_id': item['snippet_id'],
+    'page': item['page'],
+    'status': 'ok',
+    'confidence': 0.8,
+    'reason': 'fixture',
+    'suggested_text': None,
+} for item in payload['snippets']]}, sys.stdout)
+""",
+        encoding="utf-8",
+    )
+    config = ConversionConfig(
+        llm_provider="command",
+        llm_command=_command_line(sys.executable, str(helper), str(captured)),
+        llm_max_pages=3,
+    ).validate()
+    clean_ocr = _report_for_page(10, selected_source="ocr", anomalies=[])
+    second_clean_ocr = _report_for_page(11, selected_source="ocr", anomalies=[])
+    clean_embedded = _report_for_page(20, selected_source="embedded", anomalies=[])
+    anomalous = _report_for_page(
+        30,
+        selected_source="embedded",
+        anomalies=["possible_mojibake"],
+    )
+    duplicate_with_anomaly = _report_for_page(
+        10,
+        selected_source="ocr",
+        anomalies=["replacement_characters"],
+    )
+    overflow = _report_for_page(40, selected_source="ocr", anomalies=[])
+
+    review_flagged_pages(
+        [
+            clean_ocr,
+            second_clean_ocr,
+            clean_embedded,
+            anomalous,
+            duplicate_with_anomaly,
+            overflow,
+        ],
+        config,
+    )
+    snippets = json.loads(captured.read_text(encoding="utf-8"))["snippets"]
+    assert [item["page"] for item in snippets] == [30, 10, 11]
+    assert [item["selection_reason"] for item in snippets] == [
+        "rule_anomaly",
+        "rule_anomaly",
+        "ocr_sample",
+    ]
 
 
 def test_windows_command_parser_strips_quotes_and_preserves_literal_metacharacters() -> None:

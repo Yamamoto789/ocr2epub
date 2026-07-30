@@ -71,27 +71,45 @@ def review_flagged_pages(
             "status": "not_requested",
             "automatic_text_modification": False,
         }
+    candidates: list[tuple[PageReport, list[str], str]] = []
+    seen_pages: set[int] = set()
+    for select_anomalies in (True, False):
+        for report in reports:
+            if report.page_number in seen_pages or not report.sample:
+                continue
+            meaningful = [
+                anomaly
+                for anomaly in report.anomalies
+                if anomaly not in {"visual_blank", "no_text", "very_low_text"}
+            ]
+            if select_anomalies:
+                if not meaningful:
+                    continue
+                selection_reason = "rule_anomaly"
+            else:
+                if report.selected_source != "ocr":
+                    continue
+                selection_reason = "ocr_sample"
+            candidates.append((report, meaningful, selection_reason))
+            seen_pages.add(report.page_number)
+            if len(candidates) >= config.llm_max_pages:
+                break
+        if len(candidates) >= config.llm_max_pages:
+            break
+
     snippets: list[dict[str, Any]] = []
     by_id: dict[str, PageReport] = {}
-    for report in reports:
-        meaningful = [
-            anomaly
-            for anomaly in report.anomalies
-            if anomaly not in {"visual_blank", "no_text", "very_low_text"}
-        ]
-        if not meaningful or not report.sample:
-            continue
+    for report, meaningful, selection_reason in candidates:
         snippet_id = f"p{report.page_number:06d}-{report.text_sha256[:12]}"
         snippet = {
             "snippet_id": snippet_id,
             "page": report.page_number,
             "text": report.sample[: config.llm_snippet_characters],
             "anomalies": meaningful[:12],
+            "selection_reason": selection_reason,
         }
         snippets.append(snippet)
         by_id[snippet_id] = report
-        if len(snippets) >= config.llm_max_pages:
-            break
     if not snippets:
         return {
             "enabled": True,

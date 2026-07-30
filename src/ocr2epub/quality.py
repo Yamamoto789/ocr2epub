@@ -10,6 +10,7 @@ from .models import PageText, QualityAssessment, WordBox
 
 _REPEATED_RUN = re.compile(r"(\S)\1{9,}")
 _MOJIBAKE = re.compile(r"(?:Ã.|Â.|Ð.|Ñ.){2,}")
+_ASCII_ALPHA_WORD = re.compile(r"[A-Za-z]{2,}")
 
 
 def _is_private_use(character: str) -> bool:
@@ -81,6 +82,13 @@ def assess_text(
     mean_confidence = page_text.mean_confidence
     if mean_confidence is None and confidences:
         mean_confidence = fmean(confidences)
+    low_confidence_latin_words = sum(
+        1
+        for word in page_text.words
+        if _ASCII_ALPHA_WORD.fullmatch(word.text)
+        and word.confidence is not None
+        and 0.0 <= word.confidence < 65.0
+    )
 
     metrics: dict[str, float | int | bool] = {
         "character_count": len(text),
@@ -94,6 +102,7 @@ def assess_text(
         "whitespace_ratio": whitespace_ratio,
         "unique_character_ratio": unique_ratio,
         "duplicate_line_count": duplicate_line_count,
+        "low_confidence_latin_word_count": low_confidence_latin_words,
         **bbox,
     }
     if mean_confidence is not None:
@@ -166,6 +175,14 @@ def assess_text(
         elif mean_confidence < 75:
             anomalies.append("moderate_ocr_confidence")
             score -= 0.08
+    if (
+        page_text.source == "ocr"
+        and len(nonspace) >= 80
+        and metrics["cjk_ratio"] >= 0.40
+        and low_confidence_latin_words >= 3
+    ):
+        anomalies.append("suspicious_latin_ocr_noise")
+        score -= 0.15
 
     score = round(max(0.0, min(1.0, score)), 4)
     return QualityAssessment(

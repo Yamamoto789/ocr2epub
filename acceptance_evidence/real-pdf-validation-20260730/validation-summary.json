@@ -1,0 +1,60 @@
+{
+  "schema_version": "1.0",
+  "date": "2026-07-30",
+  "status": "PASS WITH LIMITATIONS",
+  "baseline_commit": "8584c5afd080c91422c4022fc0c4a3796ef841bf",
+  "chatgpt_pro_conversations": [
+    "https://chatgpt.com/c/6a6a4124-67d8-83ec-8be7-b34bd6e76160",
+    "https://chatgpt.com/c/6a6b12a2-b714-83ec-995d-92242e23931a"
+  ],
+  "input_pdf": {
+    "bytes": 45802070,
+    "pages": 1232,
+    "sha256": "A918F84664DD7B3379CDF952D629C3F5DFFA8D5E2F498DACFB53BDE7A6341FDB"
+  },
+  "final_epub": {
+    "path": "tmp/full-book-final.epub",
+    "bytes": 310939446,
+    "sha256": "F286C9BFA051BD01434DDC2CCA96B36193E330A5FB39D56FD8F70202031919A3",
+    "epubcheck": {
+      "version": "5.3.0",
+      "fatals": 0,
+      "errors": 0,
+      "warnings": 0,
+      "infos": 0
+    },
+    "page_documents": 1232,
+    "page_images": 1232,
+    "coordinate_spans": 46991
+  },
+  "text_sources": {
+    "embedded_pages": 1204,
+    "ocr_pages": 1,
+    "no_text_pages": 27,
+    "visually_blank_pages": 26
+  },
+  "forced_ocr_sample": {
+    "pages": [13, 100, 400, 800, 1000],
+    "weighted_similarity_to_embedded_layer_percent": 92.8,
+    "visual_llm_estimated_accuracy_range_percent": "92-95",
+    "new_rule_flagged_pages": [100, 400, 800]
+  },
+  "visual_sample": {
+    "pages": [1, 3, 13, 269, 400, 638, 794, 800, 1000, 1120, 1227, 1232],
+    "max_mean_difference_percent_of_255": 1.018476,
+    "crop_or_offset_failures": 0,
+    "missing_illustrations": 0
+  },
+  "tests": {
+    "pytest_passed": 40,
+    "pytest_failed": 0,
+    "coverage_percent": 71,
+    "compileall": "pass",
+    "quality_gate_findings": 0,
+    "ruff": "pass",
+    "black": "pass",
+    "mypy": "pass"
+  },
+  "deployment_performed": false,
+  "database_migration_performed": false
+}

@@ -1,0 +1,227 @@
+{
+  "epub": "tmp\\full-book.epub",
+  "sampled_pages": [
+    1,
+    3,
+    13,
+    269,
+    400,
+    638,
+    794,
+    800,
+    1000,
+    1120,
+    1227,
+    1232
+  ],
+  "embedded_strategy_pages_sampled": 5,
+  "rendered_strategy_pages_sampled": 7,
+  "maximum_visual_difference_percent_of_255": 1.018476,
+  "pages": [
+    {
+      "page_number": 1,
+      "image_strategy": "rendered",
+      "member": "OEBPS/images/page-000001.jpg",
+      "source_render_dimensions": [
+        955,
+        1477
+      ],
+      "epub_image_dimensions": [
+        955,
+        1477
+      ],
+      "dimensions_match": true,
+      "mean_absolute_channel_difference": 1.199536,
+      "rms_channel_difference": 1.79062,
+      "visual_difference_percent_of_255": 0.470406
+    },
+    {
+      "page_number": 3,
+      "image_strategy": "embedded",
+      "member": "OEBPS/images/page-000003.png",
+      "source_render_dimensions": [
+        955,
+        1477
+      ],
+      "epub_image_dimensions": [
+        1988,
+        3076
+      ],
+      "dimensions_match": false,
+      "mean_absolute_channel_difference": 0.457703,
+      "rms_channel_difference": 5.9949,
+      "visual_difference_percent_of_255": 0.179491
+    },
+    {
+      "page_number": 13,
+      "image_strategy": "rendered",
+      "member": "OEBPS/images/page-000013.jpg",
+      "source_render_dimensions": [
+        955,
+        1477
+      ],
+      "epub_image_dimensions": [
+        955,
+        1477
+      ],
+      "dimensions_match": true,
+      "mean_absolute_channel_difference": 0.771058,
+      "rms_channel_difference": 2.279048,
+      "visual_difference_percent_of_255": 0.302376
+    },
+    {
+      "page_number": 269,
+      "image_strategy": "embedded",
+      "member": "OEBPS/images/page-000269.png",
+      "source_render_dimensions": [
+        955,
+        1477
+      ],
+      "epub_image_dimensions": [
+        1988,
+        3076
+      ],
+      "dimensions_match": false,
+      "mean_absolute_channel_difference": 2.597114,
+      "rms_channel_difference": 14.488266,
+      "visual_difference_percent_of_255": 1.018476
+    },
+    {
+      "page_number": 400,
+      "image_strategy": "rendered",
+      "member": "OEBPS/images/page-000400.jpg",
+      "source_render_dimensions": [
+        955,
+        1477
+      ],
+      "epub_image_dimensions": [
+        955,
+        1477
+      ],
+      "dimensions_match": true,
+      "mean_absolute_channel_difference": 0.997644,
+      "rms_channel_difference": 2.5884,
+      "visual_difference_percent_of_255": 0.391233
+    },
+    {
+      "page_number": 638,
+      "image_strategy": "rendered",
+      "member": "OEBPS/images/page-000638.jpg",
+      "source_render_dimensions": [
+        954,
+        1533
+      ],
+      "epub_image_dimensions": [
+        954,
+        1533
+      ],
+      "dimensions_match": true,
+      "mean_absolute_channel_difference": 1.36848,
+      "rms_channel_difference": 2.017875,
+      "visual_difference_percent_of_255": 0.536659
+    },
+    {
+      "page_number": 794,
+      "image_strategy": "embedded",
+      "member": "OEBPS/images/page-000794.png",
+      "source_render_dimensions": [
+        954,
+        1533
+      ],
+      "epub_image_dimensions": [
+        1987,
+        3193
+      ],
+      "dimensions_match": false,
+      "mean_absolute_channel_difference": 0.155063,
+      "rms_channel_difference": 3.743516,
+      "visual_difference_percent_of_255": 0.060809
+    },
+    {
+      "page_number": 800,
+      "image_strategy": "rendered",
+      "member": "OEBPS/images/page-000800.jpg",
+      "source_render_dimensions": [
+        954,
+        1533
+      ],
+      "epub_image_dimensions": [
+        954,
+        1533
+      ],
+      "dimensions_match": true,
+      "mean_absolute_channel_difference": 0.815486,
+      "rms_channel_difference": 2.339468,
+      "visual_difference_percent_of_255": 0.319799
+    },
+    {
+      "page_number": 1000,
+      "image_strategy": "rendered",
+      "member": "OEBPS/images/page-001000.jpg",
+      "source_render_dimensions": [
+        954,
+        1533
+      ],
+      "epub_image_dimensions": [
+        954,
+        1533
+      ],
+      "dimensions_match": true,
+      "mean_absolute_channel_difference": 0.921821,
+      "rms_channel_difference": 2.492355,
+      "visual_difference_percent_of_255": 0.361499
+    },
+    {
+      "page_number": 1120,
+      "image_strategy": "embedded",
+      "member": "OEBPS/images/page-001120.png",
+      "source_render_dimensions": [
+        954,
+        1533
+      ],
+      "epub_image_dimensions": [
+        1987,
+        3193
+      ],
+      "dimensions_match": false,
+      "mean_absolute_channel_difference": 0.040384,
+      "rms_channel_difference": 1.948996,
+      "visual_difference_percent_of_255": 0.015837
+    },
+    {
+      "page_number": 1227,
+      "image_strategy": "embedded",
+      "member": "OEBPS/images/page-001227.png",
+      "source_render_dimensions": [
+        954,
+        1533
+      ],
+      "epub_image_dimensions": [
+        1987,
+        3193
+      ],
+      "dimensions_match": false,
+      "mean_absolute_channel_difference": 0.0,
+      "rms_channel_difference": 0.0,
+      "visual_difference_percent_of_255": 0.0
+    },
+    {
+      "page_number": 1232,
+      "image_strategy": "rendered",
+      "member": "OEBPS/images/page-001232.jpg",
+      "source_render_dimensions": [
+        954,
+        1533
+      ],
+      "epub_image_dimensions": [
+        954,
+        1533
+      ],
+      "dimensions_match": true,
+      "mean_absolute_channel_difference": 0.649722,
+      "rms_channel_difference": 2.092194,
+      "visual_difference_percent_of_255": 0.254793
+    }
+  ],
+  "contact_sheet": "tmp\\full-book-visual-validation\\full-book-sampled-comparison.png"
+}

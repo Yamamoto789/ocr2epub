@@ -151,3 +151,52 @@ def test_unavailable_ocr_and_no_coordinate_text_selects_none() -> None:
     assert selected.text == ""
     assert selected_quality is embedded_quality
     assert reason is None
+
+
+def test_low_confidence_latin_noise_is_flagged_in_cjk_ocr() -> None:
+    cjk_text = "這是一段用來驗證繁體中文辨識品質的正文內容" * 6
+    text = PageText(
+        text=f"{cjk_text} ERE RRP AOE",
+        words=(
+            _word(cjk_text, 91),
+            _word("ERE", 31),
+            _word("RRP", 44),
+            _word("AOE", 62),
+        ),
+        source="ocr",
+        mean_confidence=88,
+    )
+    quality = assess_text(
+        text,
+        page_width=200,
+        page_height=300,
+        minimum_characters=12,
+        threshold=0.72,
+    )
+    assert "suspicious_latin_ocr_noise" in quality.anomalies
+    assert quality.metrics["low_confidence_latin_word_count"] == 3
+    assert quality.acceptable
+
+
+def test_normal_high_confidence_mixed_script_ocr_is_not_flagged() -> None:
+    cjk_text = "這是一段包含正常英文專有名詞的繁體中文正文內容" * 6
+    text = PageText(
+        text=f"{cjk_text} Jay Taylor OXFORD",
+        words=(
+            _word(cjk_text, 92),
+            _word("Jay", 94),
+            _word("Taylor", 96),
+            _word("OXFORD", 93),
+        ),
+        source="ocr",
+        mean_confidence=93,
+    )
+    quality = assess_text(
+        text,
+        page_width=200,
+        page_height=300,
+        minimum_characters=12,
+        threshold=0.72,
+    )
+    assert "suspicious_latin_ocr_noise" not in quality.anomalies
+    assert quality.acceptable

@@ -1,0 +1,75 @@
+{
+  "method": "NFKC normalize; retain Unicode letters and numbers; compare final EPUB OCR spans against the PDF embedded text layer with Levenshtein distance",
+  "limitation": "The PDF embedded layer is independent OCR evidence, not a manually corrected ground-truth transcription.",
+  "sample_pages": [
+    13,
+    100,
+    400,
+    800,
+    1000
+  ],
+  "weighted_character_error_rate_vs_embedded_layer": 0.072,
+  "weighted_character_similarity_vs_embedded_layer": 0.928,
+  "pages": [
+    {
+      "page_number": 13,
+      "embedded_reference_characters": 454,
+      "epub_ocr_characters": 476,
+      "levenshtein_distance": 37,
+      "character_error_rate_vs_embedded_layer": 0.081498,
+      "character_similarity_vs_embedded_layer": 0.918502,
+      "tesseract_mean_confidence": 88.4808,
+      "ocr_quality_score": 1.0,
+      "ocr_acceptable": true,
+      "ocr_anomalies": []
+    },
+    {
+      "page_number": 100,
+      "embedded_reference_characters": 555,
+      "epub_ocr_characters": 545,
+      "levenshtein_distance": 55,
+      "character_error_rate_vs_embedded_layer": 0.099099,
+      "character_similarity_vs_embedded_layer": 0.900901,
+      "tesseract_mean_confidence": 87.3005,
+      "ocr_quality_score": 1.0,
+      "ocr_acceptable": true,
+      "ocr_anomalies": []
+    },
+    {
+      "page_number": 400,
+      "embedded_reference_characters": 624,
+      "epub_ocr_characters": 607,
+      "levenshtein_distance": 49,
+      "character_error_rate_vs_embedded_layer": 0.078526,
+      "character_similarity_vs_embedded_layer": 0.921474,
+      "tesseract_mean_confidence": 88.0007,
+      "ocr_quality_score": 1.0,
+      "ocr_acceptable": true,
+      "ocr_anomalies": []
+    },
+    {
+      "page_number": 800,
+      "embedded_reference_characters": 538,
+      "epub_ocr_characters": 529,
+      "levenshtein_distance": 36,
+      "character_error_rate_vs_embedded_layer": 0.066914,
+      "character_similarity_vs_embedded_layer": 0.933086,
+      "tesseract_mean_confidence": 87.6414,
+      "ocr_quality_score": 1.0,
+      "ocr_acceptable": true,
+      "ocr_anomalies": []
+    },
+    {
+      "page_number": 1000,
+      "embedded_reference_characters": 579,
+      "epub_ocr_characters": 577,
+      "levenshtein_distance": 21,
+      "character_error_rate_vs_embedded_layer": 0.036269,
+      "character_similarity_vs_embedded_layer": 0.963731,
+      "tesseract_mean_confidence": 89.6194,
+      "ocr_quality_score": 1.0,
+      "ocr_acceptable": true,
+      "ocr_anomalies": []
+    }
+  ]
+}
