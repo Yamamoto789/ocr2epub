@@ -49,6 +49,21 @@ LLM review is explicit opt-in and downstream of conversion.
 A local command has the operating-system permissions of the invoking user. Review the command as
 you would any executable.
 
+## Debug evidence
+
+Debug output is disabled by default. `--debug-dir` must name a path that does not yet exist; the
+converter never clears or reuses it. The directory contains bounded text samples, hashes,
+configuration evidence, and page thumbnails derived from the input document. It can therefore be
+sensitive and must be reviewed before sharing. It is not added to the EPUB, sent to an LLM, or
+included in the publication UUID. Existing directories and symbolic-link ancestors are rejected.
+
+## Structural analysis
+
+Running-header/footer and automatic-TOC analysis are deterministic local operations over selected
+word boxes. They make no network calls. Header/footer suppression changes searchable overlay words
+only; visible page pixels remain authoritative and unchanged. Full candidate text can appear in
+the local QA/debug evidence, subject to the same handling requirements as other OCR samples.
+
 ## Threat boundary
 
 The project does not sandbox MuPDF, Pillow, Tesseract, or an opted-in local reviewer. Process

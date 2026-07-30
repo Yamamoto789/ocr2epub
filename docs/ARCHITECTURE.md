@@ -126,7 +126,32 @@ are deterministic. The package modified time uses a parsed PDF modification date
 otherwise a stable fallback. JSON uses stable key order. Tesseract version or language data changes
 can change OCR text and therefore the final bytes; such environmental versions are recorded.
 
-## 10. External references
+## 10. Cross-page structure and output profiles
+
+Selected `PageText` word boxes are retained as lightweight records after each page raster has been
+written. A deterministic cross-page pass groups words by source block/line. Only margin lines with
+the same normalized text, vertical zone, and coarse horizontal alignment on the configured minimum
+number/fraction of pages are excluded from the searchable overlay. The image asset is never edited.
+
+PDF bookmarks remain authoritative. When none exist and automatic TOC mode is enabled, the same
+line records are scored using explicit chapter patterns, relative text-box height, line length,
+centering, and vertical position. At most one high-confidence candidate is selected per page.
+
+Named output profiles resolve to explicit DPI/JPEG settings and force a full-page render. This
+makes the profile effective even when the PDF contains a large reusable raster and preserves any
+visible PDF overlays. Complete rendered pages use their actual pixel dimensions as the viewport.
+
+## 11. Debug evidence and accessibility
+
+An opt-in debug recorder writes into a caller-selected directory that must not already exist. It
+records bounded inspect/selected/rendered/packaged evidence and small thumbnails outside the EPUB
+workspace. Its path is excluded from output identity, so the EPUB remains byte-identical.
+
+The OPF declares visual and textual access modes, page navigation and reading order, plus a summary
+that explicitly discloses possible OCR errors and the absence of per-illustration descriptions.
+Page sections carry EPUB pagebreak semantics and a reader-visible accessible label.
+
+## 12. External references
 
 - W3C, EPUB 3.3: https://www.w3.org/TR/epub-33/
 - W3C, EPUB Reading Systems 3.3: https://www.w3.org/TR/epub-rs-33/

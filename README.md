@@ -12,7 +12,11 @@ The converter supports both PDFs with usable embedded OCR text and image-only sc
 - Word-level searchable text spans aligned to PDF page coordinates.
 - Per-page embedded-text quality decisions and OCR fallback evidence.
 - Machine-readable JSON QA report with hashes, metrics, anomalies, sources, and contract results.
-- Streaming conversion: one PDF page and one full-resolution raster are retained at a time.
+- Memory-bounded conversion: one PDF page and one full-resolution raster are retained in memory at
+  a time; lightweight selected word boxes are retained for cross-page structure analysis.
+- Conservative repeated header/footer removal from the search layer only; page artwork is unchanged.
+- PDF-bookmark-first navigation with deterministic heading detection when bookmarks are absent.
+- Named archive, standard, and mobile raster profiles plus an opt-in staged debug evidence directory.
 - Staged, contract-checked, fsynced output with rollback protection for the EPUB/QA pair.
 - Optional LLM review is explicit opt-in, snippet-only, schema-validated, and never edits source text automatically.
 - No server, database, telemetry, browser state, cloud account, or API key is required for normal conversion.
@@ -53,6 +57,7 @@ Convert a Chinese OCR PDF, reusing good embedded text and falling back to local 
 ocr2epub convert input.pdf output.epub \
   --language zh-Hant \
   --ocr-languages chi_tra+eng \
+  --output-profile standard \
   --progress json
 ```
 
@@ -94,12 +99,17 @@ For every selected page, the converter:
 1. extracts embedded text and word boxes with PyMuPDF;
 2. scores Unicode quality, information content, repeated text, OCR-like corruption, and bounding-box validity;
 3. checks a low-resolution raster only when OCR may be needed, so visually blank pages are not sent to OCR;
-4. invokes Tesseract TSV OCR only when required and maps image pixels back to PDF points;
+4. invokes Tesseract TSV OCR only when required, retries sparse-text PSM 11 only when the primary
+   segmentation returns zero words, and maps image pixels back to PDF points;
 5. chooses embedded or OCR text using quality and severity, while preserving both decision records in QA;
 6. verifies a safe axis-aligned full-page PNG/JPEG against a low-resolution complete-page render
    before reusing it; any visible overlay or ambiguity forces a complete page render;
-7. writes the page image and invisible searchable word spans into a fixed-layout XHTML/SVG page;
-8. packages the EPUB deterministically and validates it before committing either final output.
+7. compares selected text across pages and conservatively omits recurring margin lines from the
+   search layer only;
+8. uses PDF bookmarks, or deterministic high-confidence headings when bookmarks are absent, to
+   create navigation;
+9. writes the page image and searchable word spans into a fixed-layout XHTML/SVG page;
+10. packages the EPUB deterministically and validates it before committing either final output.
 
 A nonblank image-only page cannot silently become a successful textless EPUB. Missing Tesseract or
 traineddata produces an actionable error and leaves existing outputs intact. If an invoked OCR
@@ -108,7 +118,8 @@ and the QA report records `ocr_returned_no_words`; no empty source `ocr` layer i
 
 ## Fixed-layout representation
 
-The EPUB viewport is derived from PDF points and `image_dpi`:
+For complete rendered pages, the EPUB viewport uses the renderer's actual pixel dimensions. For a
+safely reused embedded page raster, it is derived from PDF points and `image_dpi`:
 
 ```text
 viewport_px = round(page_points * image_dpi / 72)
@@ -126,6 +137,37 @@ illustrations exactly. Pages with rotation, annotations, unsupported image encod
 competing full-page images, oversized non-bilevel image payloads, or a failed equivalence probe are
 rendered instead.
 
+### Search-layer structure
+
+With the default `--running-text-mode auto`, only lines whose normalized text, vertical margin
+zone, and coarse horizontal alignment recur on enough selected pages are omitted from searchable
+spans. Whole numeric page labels are normalized across pages. Body text, low-frequency margin text,
+and changing labels are retained. The full visual page remains untouched, and QA records every
+signature and removed-word count. Use `--running-text-mode off` to disable this pass.
+
+`--toc-mode auto` prefers valid PDF bookmarks. Only when none exist does it score short heading
+lines using chapter patterns, relative word-box height, centering, and page position. Candidates
+below `--toc-confidence-threshold` are not promoted. `bookmarks` disables fallback detection, while
+`none` suppresses structural entries and leaves the required publication-title fallback.
+
+### Output profiles and debug evidence
+
+`--output-profile custom` preserves explicit image settings. Named profiles force a complete page
+render so their size promise cannot be bypassed by a large embedded raster:
+
+| Profile | DPI | JPEG quality | Intended use |
+| --- | ---: | ---: | --- |
+| `archive` | 180 | 92 | Higher-fidelity local archive |
+| `standard` | 144 | 85 | General readers |
+| `mobile` | 110 | 78 | Smaller handheld copy |
+
+Profiles never crop or reflow a page; illustrations remain in the page image.
+
+`--debug-dir NEW_DIRECTORY` explicitly writes bounded `inspect`, `selected`, `rendered`, and
+`packaged` evidence. The path must not already exist and is never deleted or packaged. It contains
+text samples and page thumbnails, so review it before sharing. Enabling it does not change the EPUB
+UUID or bytes.
+
 ## QA report
 
 The JSON report uses schema version `1.1`. It includes:
@@ -135,9 +177,13 @@ The JSON report uses schema version `1.1`. It includes:
 - generator and OCR backend versions;
 - per-page embedded/OCR/selected scores and sources;
 - character and word counts, coordinate coverage, Unicode anomalies, confidence, and fallback reason;
+- Tesseract PSM attempts, selected PSM, and whether sparse-text retry recovered words;
 - visual blank metrics;
 - image strategy, dimensions, bytes, media type, and SHA-256;
 - short text sample and full selected-text SHA-256;
+- repeated-margin signatures/removal counts and TOC source/candidates;
+- output profile and effective image settings;
+- optional debug-evidence location and disclosure warning;
 - optional structured LLM review records;
 - internal EPUB contract errors, warnings, and statistics.
 
@@ -177,7 +223,12 @@ python -m pytest -ra
 python -m pytest --cov=ocr2epub --cov-report=term-missing
 ```
 
-The test suite labels tests that execute real external OCR with `integration`. The image-only E2E fixture first verifies that its PDF has no embedded text and then asserts that Tesseract supplied the selected coordinate layer. Unit tests also cover output rollback, deterministic EPUB packaging, path traversal rejection, manifest/spine/navigation consistency, LLM privacy boundaries, and TSV coordinate scaling.
+The test suite labels tests that execute real external OCR with `integration`. The image-only E2E
+fixture first verifies that its PDF has no embedded text and then asserts that Tesseract supplied
+the selected coordinate layer. Unit tests also cover output rollback, deterministic EPUB
+packaging, path traversal rejection, manifest/spine/navigation consistency, repeated-margin
+conservatism, automatic TOC thresholds, profile dimensions, debug determinism, accessibility
+metadata, LLM privacy boundaries, and TSV coordinate scaling.
 
 `epubcheck` is recommended as an additional external conformance gate when version 5.3.0 or another current release is installed:
 
@@ -190,6 +241,9 @@ epubcheck output.epub
 - Tesseract is the only implemented OCR backend, although the backend interface is pluggable.
 - Password-protected PDFs are rejected.
 - The EPUB is intentionally fixed layout and does not provide reflowed semantic paragraphs.
+- Automatic TOC detection is conservative and may leave books with unusual heading typography at
+  the publication-title fallback; PDF bookmarks remain preferred.
+- Search-layer header/footer removal does not erase those marks from page images.
 - Search and selection behavior varies among EPUB readers, especially for invisible positioned CJK text.
 - The converter does not perform geometric dewarping, handwriting recognition, or page-language auto-detection.
 - Very complex vector PDFs are rasterized for visual fidelity; vector objects are not reconstructed as EPUB vectors.

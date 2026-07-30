@@ -116,6 +116,11 @@ class PageReport:
     text_sha256: str
     sample: str
     llm_reviews: list[dict[str, Any]] = field(default_factory=list)
+    running_text_removed_words: int = 0
+    running_text_signatures: list[str] = field(default_factory=list)
+    ocr_psm_attempts: list[int] = field(default_factory=list)
+    ocr_selected_psm: int | None = None
+    ocr_sparse_text_retry_recovered_words: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -130,6 +135,8 @@ class QAReport:
     summary: dict[str, Any]
     pages: list[PageReport]
     llm: dict[str, Any]
+    structure: dict[str, Any] = field(default_factory=dict)
+    debug: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)

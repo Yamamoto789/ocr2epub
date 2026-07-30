@@ -86,3 +86,48 @@ def test_contract_rejects_path_traversal_and_wrong_mimetype(tmp_path: Path) -> N
     assert not report["valid"]
     assert any("mimetype" in error for error in report["errors"])
     assert any("unsafe EPUB member" in error for error in report["errors"])
+
+
+def _rewrite_member(source: Path, destination: Path, name: str, replacement: bytes) -> None:
+    with zipfile.ZipFile(source) as existing, zipfile.ZipFile(destination, "w") as rewritten:
+        for info in existing.infolist():
+            payload = replacement if info.filename == name else existing.read(info)
+            rewritten.writestr(info, payload)
+
+
+def test_contract_rejects_duplicate_xml_ids_and_invalid_image(tmp_path: Path) -> None:
+    source = tmp_path / "source.epub"
+    duplicate = tmp_path / "duplicate.epub"
+    broken_image = tmp_path / "broken-image.epub"
+    _build_epub(tmp_path / "source", source)
+    with zipfile.ZipFile(source) as archive:
+        page = archive.read("OEBPS/pages/page-000001.xhtml")
+    page = page.replace(
+        b'<div class="text-layer"',
+        b'<div id="page-000001" class="text-layer"',
+    )
+    _rewrite_member(source, duplicate, "OEBPS/pages/page-000001.xhtml", page)
+    _rewrite_member(source, broken_image, "OEBPS/images/page-000001.png", b"not an image")
+
+    duplicate_report = check_epub(duplicate)
+    image_report = check_epub(broken_image)
+    assert not duplicate_report["valid"]
+    assert any("duplicate XML ids" in error for error in duplicate_report["errors"])
+    assert not image_report["valid"]
+    assert any("cannot be decoded" in error for error in image_report["errors"])
+
+
+def test_contract_rejects_missing_accessibility_metadata(tmp_path: Path) -> None:
+    source = tmp_path / "source.epub"
+    damaged = tmp_path / "damaged.epub"
+    _build_epub(tmp_path / "source", source)
+    with zipfile.ZipFile(source) as archive:
+        opf = archive.read("OEBPS/package.opf")
+    opf = opf.replace(
+        b'    <meta property="schema:accessMode">visual</meta>\n',
+        b"",
+    )
+    _rewrite_member(source, damaged, "OEBPS/package.opf", opf)
+    report = check_epub(damaged)
+    assert not report["valid"]
+    assert any("visual and textual access modes" in error for error in report["errors"])

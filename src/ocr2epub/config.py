@@ -14,6 +14,9 @@ ImageFormat = Literal["jpeg", "png"]
 ImageMode = Literal["rgb", "gray"]
 ImageSource = Literal["auto", "render"]
 LLMProvider = Literal["none", "command", "openai-compatible"]
+OutputProfile = Literal["custom", "archive", "standard", "mobile"]
+RunningTextMode = Literal["auto", "off"]
+TocMode = Literal["auto", "bookmarks", "none"]
 
 _ENVIRONMENT_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -30,6 +33,15 @@ class ConversionConfig:
     image_mode: ImageMode = "rgb"
     jpeg_quality: int = 85
     image_source: ImageSource = "auto"
+    output_profile: OutputProfile = "custom"
+    running_text_mode: RunningTextMode = "auto"
+    header_margin_ratio: float = 0.08
+    footer_margin_ratio: float = 0.08
+    running_text_min_pages: int = 4
+    running_text_min_fraction: float = 0.25
+    toc_mode: TocMode = "auto"
+    toc_confidence_threshold: float = 0.68
+    debug_directory: str | None = None
     ocr_backend: str = "tesseract"
     ocr_languages: str = "eng"
     ocr_dpi: int = 300
@@ -64,6 +76,12 @@ class ConversionConfig:
             raise ConfigurationError("image_mode must be rgb or gray")
         if self.image_source not in {"auto", "render"}:
             raise ConfigurationError("image_source must be auto or render")
+        if self.output_profile not in {"custom", "archive", "standard", "mobile"}:
+            raise ConfigurationError("output_profile must be custom, archive, standard, or mobile")
+        if self.running_text_mode not in {"auto", "off"}:
+            raise ConfigurationError("running_text_mode must be auto or off")
+        if self.toc_mode not in {"auto", "bookmarks", "none"}:
+            raise ConfigurationError("toc_mode must be auto, bookmarks, or none")
         if self.image_dpi < 72 or self.image_dpi > 600:
             raise ConfigurationError("image_dpi must be between 72 and 600")
         if self.ocr_dpi < 100 or self.ocr_dpi > 600:
@@ -72,6 +90,16 @@ class ConversionConfig:
             raise ConfigurationError("blank_check_dpi must be between 18 and 150")
         if not 1 <= self.jpeg_quality <= 100:
             raise ConfigurationError("jpeg_quality must be between 1 and 100")
+        if not 0.01 <= self.header_margin_ratio <= 0.25:
+            raise ConfigurationError("header_margin_ratio must be between 0.01 and 0.25")
+        if not 0.01 <= self.footer_margin_ratio <= 0.25:
+            raise ConfigurationError("footer_margin_ratio must be between 0.01 and 0.25")
+        if self.running_text_min_pages < 2:
+            raise ConfigurationError("running_text_min_pages must be at least 2")
+        if not 0.05 <= self.running_text_min_fraction <= 1.0:
+            raise ConfigurationError("running_text_min_fraction must be between 0.05 and 1.0")
+        if not 0.5 <= self.toc_confidence_threshold <= 1.0:
+            raise ConfigurationError("toc_confidence_threshold must be between 0.5 and 1.0")
         if not 0.0 <= self.quality_threshold <= 1.0:
             raise ConfigurationError("quality_threshold must be between 0 and 1")
         if not 0.0 <= self.ocr_improvement_margin <= 1.0:
@@ -118,6 +146,40 @@ class ConversionConfig:
             raise ConfigurationError("llm_timeout_seconds must be between 1 and 600")
         return self
 
+    def resolved(self) -> ConversionConfig:
+        """Resolve a named output profile into explicit rendering settings.
+
+        ``custom`` preserves the caller's exact image settings. Named profiles force a
+        complete page render so their size/quality promise cannot be bypassed by a large
+        embedded raster or lose PDF vector/text overlays.
+        """
+
+        presets: dict[OutputProfile, dict[str, Any]] = {
+            "custom": {},
+            "archive": {
+                "image_dpi": 180,
+                "image_format": "jpeg",
+                "image_mode": "rgb",
+                "jpeg_quality": 92,
+                "image_source": "render",
+            },
+            "standard": {
+                "image_dpi": 144,
+                "image_format": "jpeg",
+                "image_mode": "rgb",
+                "jpeg_quality": 85,
+                "image_source": "render",
+            },
+            "mobile": {
+                "image_dpi": 110,
+                "image_format": "jpeg",
+                "image_mode": "rgb",
+                "jpeg_quality": 78,
+                "image_source": "render",
+            },
+        }
+        return replace(self, **presets[self.output_profile]).validate()
+
     def allowed_llm_hosts(self) -> frozenset[str]:
         return frozenset(
             host.strip().lower().rstrip(".")
@@ -134,6 +196,8 @@ class ConversionConfig:
             payload["llm_command"] = "<configured>"
         if self.llm_endpoint:
             payload["llm_endpoint"] = "<configured>"
+        if self.debug_directory:
+            payload["debug_directory"] = "<configured>"
         return payload
 
 

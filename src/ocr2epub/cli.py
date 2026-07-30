@@ -31,6 +31,31 @@ def _add_conversion_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--image-mode", choices=("rgb", "gray"))
     parser.add_argument("--jpeg-quality", type=int)
     parser.add_argument("--image-source", choices=("auto", "render"))
+    parser.add_argument(
+        "--output-profile",
+        choices=("custom", "archive", "standard", "mobile"),
+        help="Image size/quality preset; custom preserves explicit image settings",
+    )
+    parser.add_argument(
+        "--running-text-mode",
+        choices=("auto", "off"),
+        help="Conservatively omit repeated headers/footers from the search layer only",
+    )
+    parser.add_argument("--header-margin-ratio", type=float)
+    parser.add_argument("--footer-margin-ratio", type=float)
+    parser.add_argument("--running-text-min-pages", type=int)
+    parser.add_argument("--running-text-min-fraction", type=float)
+    parser.add_argument(
+        "--toc-mode",
+        choices=("auto", "bookmarks", "none"),
+        help="Use PDF bookmarks, detect headings when absent, or suppress structural TOC",
+    )
+    parser.add_argument("--toc-confidence-threshold", type=float)
+    parser.add_argument(
+        "--debug-dir",
+        dest="debug_directory",
+        help="Write opt-in staged diagnostic evidence to a new directory",
+    )
     parser.add_argument("--ocr-backend")
     parser.add_argument("--ocr-languages", help="Tesseract language expression, e.g. chi_tra+eng")
     parser.add_argument("--ocr-dpi", type=int)
@@ -129,6 +154,15 @@ def _conversion_overrides(namespace: argparse.Namespace) -> dict[str, Any]:
         "image_mode",
         "jpeg_quality",
         "image_source",
+        "output_profile",
+        "running_text_mode",
+        "header_margin_ratio",
+        "footer_margin_ratio",
+        "running_text_min_pages",
+        "running_text_min_fraction",
+        "toc_mode",
+        "toc_confidence_threshold",
+        "debug_directory",
         "ocr_backend",
         "ocr_languages",
         "ocr_dpi",

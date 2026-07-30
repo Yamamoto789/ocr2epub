@@ -6,11 +6,13 @@ import re
 import stat
 import zipfile
 from collections.abc import Callable
+from io import BytesIO
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from defusedxml import ElementTree as ET
+from PIL import Image
 
 from .errors import EPUBContractError
 from .util import safe_epub_member
@@ -96,6 +98,7 @@ def check_epub(path: Path) -> dict[str, Any]:
         if metadata is None or manifest is None or spine is None:
             errors.append("package must contain metadata, manifest, and spine")
             return _result(errors, warnings, stats)
+        _check_duplicate_ids(opf, "package document", errors)
         _check_metadata(opf, metadata, errors)
 
         opf_directory = PurePosixPath(opf_path).parent
@@ -133,6 +136,7 @@ def check_epub(path: Path) -> dict[str, Any]:
             }
             manifest_by_id[item_id] = record
             manifest_by_path[resolved] = record
+            _check_media_type_extension(resolved, media_type, errors)
             if "nav" in record["properties"].split():
                 nav_items.append(record)
         if len(nav_items) != 1:
@@ -200,6 +204,13 @@ def check_epub(path: Path) -> dict[str, Any]:
                 errors.append(f"referenced image is not in the manifest: {referenced}")
             elif image_record["media_type"] not in {"image/jpeg", "image/png"}:
                 errors.append(f"page image has unsupported media type: {referenced}")
+            else:
+                _check_image_resource(
+                    archive,
+                    referenced,
+                    expected_media_type=image_record["media_type"],
+                    errors=errors,
+                )
         for referenced in sorted(stylesheet_references):
             stylesheet_record = manifest_by_path.get(referenced)
             if stylesheet_record is None:
@@ -213,6 +224,21 @@ def check_epub(path: Path) -> dict[str, Any]:
             )
         if not stylesheet_references:
             errors.append("fixed-layout pages do not reference a packaged stylesheet")
+        for referenced in sorted(stylesheet_references):
+            _check_stylesheet(archive, referenced, errors)
+
+        referenced_resources = (
+            page_paths
+            | image_references
+            | stylesheet_references
+            | {item["path"] for item in nav_items}
+        )
+        unreferenced_manifest = sorted(set(manifest_by_path) - referenced_resources)
+        if unreferenced_manifest:
+            warnings.append(
+                "manifest resources are not referenced by the generated reading system: "
+                + ", ".join(unreferenced_manifest[:20])
+            )
 
         bad_member = archive.testzip()
         if bad_member is not None:
@@ -291,16 +317,28 @@ def _check_metadata(opf: Any, metadata: Any, errors: list[str]) -> None:
         item.get("id") == identifier_id and (item.text or "").strip() for item in identifiers
     ):
         errors.append("package unique-identifier does not resolve to dc:identifier")
-    properties = {
-        item.get("property"): (item.text or "").strip()
-        for item in metadata.findall(f"{{{_OPF_NS}}}meta")
-        if item.get("property")
-    }
-    if properties.get("rendition:layout") != "pre-paginated":
+    properties: dict[str, list[str]] = {}
+    for item in metadata.findall(f"{{{_OPF_NS}}}meta"):
+        name = item.get("property")
+        if name:
+            properties.setdefault(name, []).append((item.text or "").strip())
+    if properties.get("rendition:layout") != ["pre-paginated"]:
         errors.append("rendition:layout must be pre-paginated")
-    modified = properties.get("dcterms:modified", "")
+    modified_values = properties.get("dcterms:modified", [])
+    modified = modified_values[0] if len(modified_values) == 1 else ""
     if not _MODIFIED_RE.fullmatch(modified):
         errors.append("dcterms:modified metadata is missing or invalid")
+    access_modes = set(properties.get("schema:accessMode", []))
+    if not {"visual", "textual"}.issubset(access_modes):
+        errors.append("accessibility metadata must declare visual and textual access modes")
+    features = set(properties.get("schema:accessibilityFeature", []))
+    if not {"pageNavigation", "readingOrder"}.issubset(features):
+        errors.append(
+            "accessibility metadata must declare pageNavigation and readingOrder features"
+        )
+    summaries = [value for value in properties.get("schema:accessibilitySummary", []) if value]
+    if len(summaries) != 1:
+        errors.append("accessibility summary metadata is missing or duplicated")
 
 
 def _check_page_document(
@@ -324,6 +362,7 @@ def _check_page_document(
     )
     if root is None:
         return
+    _check_duplicate_ids(root, f"XHTML page {path}", errors)
     if root.tag != f"{{{_XHTML_NS}}}html":
         errors.append(f"page document root is not XHTML html: {path}")
     if root.findall(f".//{{{_XHTML_NS}}}script"):
@@ -431,6 +470,15 @@ def _check_page_document(
         errors.append(f"source=none page unexpectedly contains searchable spans: {path}")
     elif count == 0:
         warnings.append(f"page has no searchable text spans: {path}")
+    pagebreaks = [
+        item
+        for item in root.findall(f".//{{{_XHTML_NS}}}section")
+        if item.get(f"{{{_EPUB_NS}}}type") == "pagebreak"
+    ]
+    if len(pagebreaks) != 1:
+        errors.append(f"page must contain exactly one epub:type=pagebreak section: {path}")
+    elif not (pagebreaks[0].get("aria-label") or "").strip():
+        errors.append(f"pagebreak lacks an accessible label: {path}")
 
 
 def _check_nav_document(
@@ -448,6 +496,7 @@ def _check_nav_document(
     )
     if root is None:
         return
+    _check_duplicate_ids(root, f"nav XHTML {path}", errors)
     if root.findall(f".//{{{_XHTML_NS}}}script"):
         errors.append("scripts are not allowed in nav.xhtml")
     navs = root.findall(f".//{{{_XHTML_NS}}}nav")
@@ -466,6 +515,108 @@ def _check_nav_document(
         resolved = _resolve_member(base, href, errors, allow_fragment=True, allow_query=False)
         if resolved is not None and resolved not in names:
             errors.append(f"nav link target is missing: {href}")
+            continue
+        fragment = unquote(urlsplit(href).fragment)
+        if resolved is not None and fragment and resolved in names:
+            target = _read_xml(
+                archive,
+                resolved,
+                errors,
+                maximum_bytes=32 * 1024 * 1024,
+                label=f"navigation target {resolved}",
+            )
+            if target is not None:
+                identifiers = {
+                    element.get("id")
+                    for element in target.iter()
+                    if (element.get("id") or "").strip()
+                }
+                if fragment not in identifiers:
+                    errors.append(f"nav fragment target is missing: {href}")
+
+
+def _check_duplicate_ids(root: Any, label: str, errors: list[str]) -> None:
+    seen: set[str] = set()
+    duplicates: set[str] = set()
+    for element in root.iter():
+        identifier = (element.get("id") or "").strip()
+        if not identifier:
+            continue
+        if identifier in seen:
+            duplicates.add(identifier)
+        seen.add(identifier)
+    if duplicates:
+        errors.append(f"{label} contains duplicate XML ids: {', '.join(sorted(duplicates)[:20])}")
+
+
+def _check_media_type_extension(path: str, media_type: str, errors: list[str]) -> None:
+    extension = PurePosixPath(path).suffix.lower()
+    expected = {
+        ".xhtml": "application/xhtml+xml",
+        ".css": "text/css",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+    }.get(extension)
+    if expected is not None and media_type != expected:
+        errors.append(
+            f"manifest media type does not match extension: {path} "
+            f"(expected {expected}, found {media_type})"
+        )
+
+
+def _check_image_resource(
+    archive: zipfile.ZipFile,
+    path: str,
+    *,
+    expected_media_type: str,
+    errors: list[str],
+) -> None:
+    try:
+        info = archive.getinfo(path)
+        if info.file_size > 512 * 1024 * 1024:
+            errors.append(f"image resource exceeds 512 MiB decode safety limit: {path}")
+            return
+        payload = archive.read(info)
+        with Image.open(BytesIO(payload)) as image:
+            image.verify()
+        with Image.open(BytesIO(payload)) as image:
+            width, height = image.size
+            actual_media_type = Image.MIME.get(image.format or "")
+    except Exception as exc:
+        errors.append(f"image resource cannot be decoded: {path}: {exc}")
+        return
+    if width < 1 or height < 1 or width > 100_000 or height > 100_000:
+        errors.append(f"image dimensions are outside safety bounds: {path} ({width}x{height})")
+    if actual_media_type != expected_media_type:
+        errors.append(
+            f"decoded image type disagrees with manifest: {path} "
+            f"(decoded {actual_media_type}, manifest {expected_media_type})"
+        )
+
+
+def _check_stylesheet(
+    archive: zipfile.ZipFile,
+    path: str,
+    errors: list[str],
+) -> None:
+    try:
+        info = archive.getinfo(path)
+        if info.file_size > 2 * 1024 * 1024:
+            errors.append(f"stylesheet exceeds 2 MiB safety limit: {path}")
+            return
+        css = archive.read(info).decode("utf-8-sig")
+    except (KeyError, OSError, UnicodeError) as exc:
+        errors.append(f"stylesheet is not readable UTF-8: {path}: {exc}")
+        return
+    compact = re.sub(r"\s+", " ", css).casefold()
+    if "@import" in compact or re.search(r"url\s*\(\s*['\"]?(?:https?:|//)", compact):
+        errors.append(f"stylesheet must not load remote resources: {path}")
+    for selector in (".page", ".page-art", ".text-layer", ".ocr-word"):
+        if selector not in compact:
+            errors.append(f"stylesheet lacks required generated selector {selector}: {path}")
+    if "position: absolute" not in compact and "position:absolute" not in compact:
+        errors.append(f"stylesheet lacks absolute positioning required by the text layer: {path}")
 
 
 def _read_xml(

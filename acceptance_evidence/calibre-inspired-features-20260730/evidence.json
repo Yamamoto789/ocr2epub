@@ -1,0 +1,124 @@
+{
+  "schema_version": "1.0",
+  "date": "2026-07-30",
+  "status": "PASS WITH LIMITATIONS",
+  "baseline": {
+    "commit": "8f76e5c6e0663be95584914b3f3ea89dcc919ac9",
+    "source_zip_bytes": 2988084,
+    "source_zip_sha256": "05003FAEA7A6F9A9F230CB977EF4387D0CF8A822817986614AD8B35E997AFD1B",
+    "credential_scan_findings": 0
+  },
+  "chatgpt_pro": {
+    "conversations": [
+      "https://chatgpt.com/c/6a6a4124-67d8-83ec-8be7-b34bd6e76160",
+      "https://chatgpt.com/c/6a6b12a2-b714-83ec-995d-92242e23931a",
+      "https://chatgpt.com/c/6a6b3a34-2eb4-83ec-a403-8cca1afcee0c"
+    ],
+    "required_corrections": [
+      "Remove EPUBCheck-invalid role=doc-pagebreak and retain EPUB pagebreak semantics.",
+      "Attach the claimed corrected source ZIP, unified diff, and wheel."
+    ],
+    "corrected_artifacts": {
+      "source_zip": {
+        "bytes": 3092331,
+        "sha256": "49AF008970D8F1AA3A3F75780347860BDEA5D9A9D6C7DD1B676A7D5C9E454C23",
+        "crc_valid": true,
+        "unique_members": 161,
+        "unsafe_paths": 0,
+        "credential_scan_findings": 0
+      },
+      "unified_diff": {
+        "bytes": 826975,
+        "sha256": "AB8E718B14996A1CE6E8DFA75E94E23B8C5CD1ADE084685FDC68ED18009E13C6",
+        "applies_to_baseline": true
+      },
+      "wheel": {
+        "bytes": 68077,
+        "sha256": "58497439780A71688774EBE9355C7119175B404D164BE4A262CFAEEA6C84612C"
+      }
+    },
+    "isolated_patch_tests": {
+      "passed": 53,
+      "failed": 0,
+      "skipped": 0,
+      "real_tesseract_visible": true
+    },
+    "persisted_report_sha256": "B54DEAC2B27A3834D6C7F2D908D82F3F185D5345CDBFF4493574C9B952F222B8"
+  },
+  "local_release": {
+    "version": "0.2.0",
+    "wheel": {
+      "bytes": 67116,
+      "sha256": "034A6D9A4D0330F036C32E44F03FB477DC041C0D8A73A8E6657B583B7CF8D6B1"
+    },
+    "tests": {
+      "quality_gate_findings": 0,
+      "ruff": "pass",
+      "black": "pass: 34 files unchanged",
+      "mypy": "pass: 32 source files",
+      "compileall": "pass",
+      "pytest_passed": 55,
+      "pytest_failed": 0,
+      "pytest_skipped": 0,
+      "coverage_percent": 76,
+      "wheel_install_smoke": "pass"
+    }
+  },
+  "input_pdf": {
+    "bytes": 45802070,
+    "pages": 1232,
+    "sha256": "A918F84664DD7B3379CDF952D629C3F5DFFA8D5E2F498DACFB53BDE7A6341FDB"
+  },
+  "final_epub": {
+    "path": "tmp/full-book-calibre-features-final.epub",
+    "bytes": 310944465,
+    "sha256": "AAF8109588D26919D9238D5D08A3B6E86FF32566F1073B67C215A658F32CCAC7",
+    "page_documents": 1232,
+    "page_images": 1232,
+    "coordinate_spans": 46993,
+    "toc_entries": 66,
+    "text_sources": {
+      "embedded": 1204,
+      "ocr": 2,
+      "none": 26
+    },
+    "ocr": {
+      "attempted_pages": 2,
+      "sparse_text_retry_pages": 1,
+      "sparse_text_retry_recovered_pages": 1,
+      "pages_below_quality_threshold": 1
+    },
+    "internal_contract": {
+      "valid": true,
+      "errors": 0,
+      "warnings": 26,
+      "warning_scope": "visually blank pages with no searchable spans"
+    },
+    "epubcheck_5_3_0": {
+      "fatals": 0,
+      "errors": 0,
+      "warnings": 0,
+      "infos": 0
+    }
+  },
+  "final_qa": {
+    "bytes": 4011619,
+    "sha256": "A5243A584B016C55C0C2006D1636F4A4A938492C98FC2844BCD8FF21E376D91E"
+  },
+  "epubcheck_json": {
+    "bytes": 1502325,
+    "sha256": "AB8742D4761FE9549CB7E80736F77395F26EC2EDA0B3583DC8D022E50AE68991"
+  },
+  "visual_sample": {
+    "pages": [1, 100],
+    "dimensions": "955x1477",
+    "aspect_ratio_delta": 0,
+    "mean_absolute_rgb_difference": {
+      "1": 2.0137,
+      "100": 6.0794
+    },
+    "missing_layout_or_illustration_findings": 0
+  },
+  "deployment_performed": false,
+  "database_migration_performed": false
+}

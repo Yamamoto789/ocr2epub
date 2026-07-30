@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -16,7 +17,7 @@ from ocr2epub.llm.reviewer import (
     _split_command,
     review_flagged_pages,
 )
-from ocr2epub.models import PageReport
+from ocr2epub.models import PageReport, TextSource
 
 
 def _command_line(*arguments: str) -> str:
@@ -74,7 +75,7 @@ def _report_for_page(
 ) -> PageReport:
     report = _report()
     report.page_number = page
-    report.selected_source = selected_source
+    report.selected_source = cast(TextSource, selected_source)
     report.anomalies = anomalies
     report.sample = sample
     report.text_sha256 = f"{page:064x}"

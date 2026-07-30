@@ -13,6 +13,19 @@ image_format = "jpeg"
 image_mode = "rgb"
 jpeg_quality = 85
 image_source = "auto"
+output_profile = "custom"
+
+# Search-layer and navigation structure. Visual page images are never altered.
+running_text_mode = "auto"
+header_margin_ratio = 0.08
+footer_margin_ratio = 0.08
+running_text_min_pages = 4
+running_text_min_fraction = 0.25
+toc_mode = "auto"
+toc_confidence_threshold = 0.68
+
+# Opt-in local diagnostics. The directory must not already exist and can contain book content.
+# debug_directory = "conversion-debug"
 
 # Real local OCR fallback.
 ocr_backend = "tesseract"

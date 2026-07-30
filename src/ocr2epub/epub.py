@@ -95,8 +95,16 @@ class EpubBuilder:
         image: PageImageAsset,
         page_text: PageText,
     ) -> EpubPageEntry:
-        viewport_width = max(1, round(width_points * self.image_dpi / 72.0))
-        viewport_height = max(1, round(height_points * self.image_dpi / 72.0))
+        if image.strategy == "rendered" and _covers_page(
+            image.page_bbox,
+            width_points=width_points,
+            height_points=height_points,
+        ):
+            viewport_width = image.pixel_width
+            viewport_height = image.pixel_height
+        else:
+            viewport_width = max(1, round(width_points * self.image_dpi / 72.0))
+            viewport_height = max(1, round(height_points * self.image_dpi / 72.0))
         page_id = f"page-{page_number:06d}"
         image_id = f"img-{page_number:06d}"
         xhtml_path = f"pages/{page_id}.xhtml"
@@ -297,6 +305,21 @@ def _is_cjk(character: str) -> bool:
     return "\u3400" <= character <= "\u9fff" or "\uf900" <= character <= "\ufaff"
 
 
+def _covers_page(
+    bbox: tuple[float, float, float, float],
+    *,
+    width_points: float,
+    height_points: float,
+) -> bool:
+    tolerance = 0.01
+    return (
+        abs(bbox[0]) <= tolerance
+        and abs(bbox[1]) <= tolerance
+        and abs(bbox[2] - width_points) <= tolerance
+        and abs(bbox[3] - height_points) <= tolerance
+    )
+
+
 def _package_opf(
     *,
     title: str,
@@ -338,7 +361,7 @@ def _package_opf(
   xmlns="{_OPF_NS}"
   version="3.0"
   unique-identifier="pub-id"
-  prefix="rendition: http://www.idpf.org/vocab/rendition/#">
+  prefix="rendition: http://www.idpf.org/vocab/rendition/# schema: http://schema.org/">
   <metadata xmlns:dc="{_DC_NS}">
     <dc:identifier id="pub-id">urn:uuid:{identifier}</dc:identifier>
     <dc:title>{html.escape(title)}</dc:title>
@@ -348,6 +371,16 @@ def _package_opf(
     <meta property="rendition:orientation">auto</meta>
     <meta property="rendition:spread">auto</meta>
     <meta property="rendition:flow">paginated</meta>
+    <meta property="schema:accessMode">visual</meta>
+    <meta property="schema:accessMode">textual</meta>
+    <meta property="schema:accessModeSufficient">visual,textual</meta>
+    <meta property="schema:accessibilityFeature">pageNavigation</meta>
+    <meta property="schema:accessibilityFeature">readingOrder</meta>
+    <meta property="schema:accessibilitySummary">
+      Each fixed-layout page preserves the original page as an image and provides a
+      coordinate-aligned searchable text layer. OCR text may contain recognition errors, and
+      illustrations do not have individual alternative descriptions.
+    </meta>
   </metadata>
   <manifest>
 {chr(10).join(manifest_lines)}

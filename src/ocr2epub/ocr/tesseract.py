@@ -8,6 +8,7 @@ import subprocess
 from collections import defaultdict
 from pathlib import Path
 from statistics import fmean
+from typing import Any
 
 from PIL import Image
 
@@ -24,6 +25,7 @@ class TesseractBackend(OCRBackend):
         self.binary = shutil.which("tesseract")
         self._version: str | None = None
         self._language_cache: set[str] | None = None
+        self._last_diagnostics: dict[str, Any] = {}
 
     @property
     def name(self) -> str:
@@ -107,6 +109,45 @@ class TesseractBackend(OCRBackend):
         if not image_path.is_file():
             raise OCRExecutionError(f"OCR image does not exist: {image_path}")
         self.check()
+        attempts = [self.psm]
+        primary = self._recognize_with_psm(
+            image_path,
+            page_width=page_width,
+            page_height=page_height,
+            psm=self.psm,
+        )
+        selected = primary
+        selected_psm = self.psm
+        if not primary.words and self.psm != 11:
+            attempts.append(11)
+            sparse = self._recognize_with_psm(
+                image_path,
+                page_width=page_width,
+                page_height=page_height,
+                psm=11,
+            )
+            if sparse.words:
+                selected = sparse
+                selected_psm = 11
+        self._last_diagnostics = {
+            "psm_attempts": attempts,
+            "selected_psm": selected_psm,
+            "sparse_text_retry_used": len(attempts) > 1,
+            "sparse_text_retry_recovered_words": not primary.words and bool(selected.words),
+        }
+        return selected
+
+    def last_diagnostics(self) -> dict[str, Any]:
+        return dict(self._last_diagnostics)
+
+    def _recognize_with_psm(
+        self,
+        image_path: Path,
+        *,
+        page_width: float,
+        page_height: float,
+        psm: int,
+    ) -> PageText:
         binary = self._require_binary()
         command = [
             binary,
@@ -115,7 +156,7 @@ class TesseractBackend(OCRBackend):
             "-l",
             self.languages,
             "--psm",
-            str(self.psm),
+            str(psm),
             "tsv",
         ]
         try:

@@ -63,6 +63,11 @@ Embedded text is not trusted merely because `get_text()` returns characters. The
 
 A text string with no coordinate words is a severe `missing_coordinate_words` anomaly because it cannot satisfy the overlay contract. Empty or severe embedded text triggers blank-page detection and, for nonblank pages, real OCR. Tesseract emits TSV word boxes and confidence. Pixel coordinates are scaled back to PDF points before the same quality assessment is applied.
 
+If the configured Tesseract segmentation mode returns zero words for a nonblank page, the backend
+performs one deterministic retry with PSM 11 (sparse text). This specifically recovers covers and
+other sparse layouts without multiplying OCR work on ordinary pages. QA records both attempts and
+the selected mode.
+
 Selection favors good embedded text. OCR wins when embedded words are absent, the embedded layer
 has a severe anomaly and OCR is no worse, or OCR improves the score by the configured margin. If
 both candidates lack coordinate words, the page uses source `none` and remains explicitly
@@ -108,7 +113,36 @@ LLM review is post-conversion QA only. It never determines whether the core EPUB
 
 Local commands run without a shell and exchange JSON over standard input/output. Remote endpoints require explicit opt-in, absolute HTTP(S), HTTPS for non-local hosts, a hostname allow-list, no URL credentials, no redirects, bounded response bytes, and strict Pydantic response validation. Suggested corrections are bounded by length and similarity and remain advisory records.
 
-## 10. Streaming, reproducibility, and failure semantics
+## 10. Cross-page structure
+
+The converter keeps selected word boxes, but not page rasters, until all selected pages have been
+processed. This is the minimum cross-page state needed for conservative repeated-margin detection
+and heading analysis without running embedded extraction or OCR twice.
+
+Repeated-margin normalization applies only to whole numeric page labels and otherwise retains
+changing digits, preventing chapter names such as `Chapter 1` and `Chapter 2` from collapsing into
+one removable signature. A signature also includes header/footer zone and left/center/right
+alignment. Failure to meet both absolute and fractional occurrence thresholds means retain.
+
+Navigation uses PDF bookmarks first. Automatic detection runs only when bookmarks are absent and
+requires an explicit score threshold. Low-confidence books receive the publication-title fallback
+instead of a fabricated table of contents.
+
+## 11. Profiles, debug evidence, and accessibility
+
+`custom` retains the historical image strategy. Named archive/standard/mobile profiles select
+explicit render DPI and JPEG quality and force full-page rendering, so page overlays cannot be
+dropped and the requested size policy remains effective.
+
+Debug evidence is opt-in, must target a new directory, is never packaged, and does not enter the
+UUID fingerprint. It contains document-derived thumbnails and samples and is therefore marked as
+sensitive local evidence.
+
+Accessibility metadata describes only capabilities actually present: a visual page, searchable
+positioned text, page navigation, and reading order. The summary states that OCR may be inaccurate
+and illustrations lack individual alternatives. No conformance certification is claimed.
+
+## 12. Streaming, reproducibility, and failure semantics
 
 Conversion iterates selected page numbers. The PDF document stays open, but only the current page raster and OCR image are materialized. The temporary OCR PNG is deleted immediately after recognition. EPUB files are streamed into ZIP members in 1 MiB chunks. QA retains compact per-page records, not images.
 
@@ -116,7 +150,7 @@ Output identity uses a UUIDv5 fingerprint over the input SHA-256 and output-affe
 
 EPUB and QA have independent staging files. The EPUB is contract-checked before commit. Existing destinations are moved to rollback paths; QA is installed first and EPUB last so a pre-EPUB failure cannot leave a newly successful-looking EPUB. Any failure removes staged files and restores existing files where atomic filesystem operations succeed.
 
-## 11. Tradeoffs and limits
+## 13. Tradeoffs and limits
 
 - A visual page image is larger than reflowed text but is the only general method that preserves arbitrary scanned layouts.
 - Word-level spans give search and selectable coordinates without pretending to reconstruct semantic paragraphs.

@@ -18,13 +18,20 @@ import pymupdf
 from . import __version__
 from .checks import assert_epub_contract
 from .config import ConversionConfig
+from .debug import DebugRecorder
 from .epub import EpubBuilder
 from .errors import ConfigurationError, LLMReviewError
 from .llm import review_flagged_pages
-from .models import PageReport, PageText, QAReport, QualityAssessment
+from .models import PageImageAsset, PageReport, PageText, QAReport, QualityAssessment
 from .ocr import OCRBackend, create_ocr_backend
 from .pdf import PDFSource
 from .quality import assess_text, choose_text
+from .structure import (
+    PageStructureInput,
+    RunningTextResult,
+    detect_toc_candidates,
+    remove_running_text,
+)
 from .util import (
     compact_sample,
     fsync_directory,
@@ -47,6 +54,16 @@ class ConversionResult:
     qa_report: dict[str, Any]
 
 
+@dataclass(slots=True)
+class _PendingPage:
+    page_number: int
+    width: float
+    height: float
+    image: PageImageAsset
+    text: PageText
+    report: PageReport
+
+
 def convert_pdf(
     input_pdf: Path,
     output_epub: Path,
@@ -55,7 +72,7 @@ def convert_pdf(
     qa_report_path: Path | None = None,
     progress: ProgressCallback | None = None,
 ) -> ConversionResult:
-    config = config.validate()
+    config = config.validate().resolved()
     input_pdf = input_pdf.expanduser().resolve()
     output_epub = output_epub.expanduser().resolve()
     qa_path = (
@@ -68,6 +85,12 @@ def convert_pdf(
     qa_path.parent.mkdir(parents=True, exist_ok=True)
 
     input_sha256 = sha256_file(input_pdf)
+    debug = DebugRecorder(
+        config.debug_directory,
+        input_pdf=input_pdf,
+        output_epub=output_epub,
+        qa_path=qa_path,
+    )
     staged_epub = _reserve_stage(output_epub)
     try:
         staged_qa = _reserve_stage(qa_path)
@@ -104,6 +127,7 @@ def convert_pdf(
                     image_dpi=config.image_dpi,
                 )
                 reports: list[PageReport] = []
+                pending_pages: list[_PendingPage] = []
                 backend: OCRBackend | None = None
                 backend_info: dict[str, Any] | None = None
                 ocr_directory = workspace / "ocr"
@@ -111,6 +135,15 @@ def convert_pdf(
 
                 for ordinal, page_number in enumerate(selected_pages, start=1):
                     width, height = source.geometry(page_number)
+                    if debug.enabled:
+                        debug.record_inspect(
+                            page_number,
+                            {
+                                **source.inspect_page(page_number),
+                                "ordinal": ordinal,
+                                "selected_count": len(selected_pages),
+                            },
+                        )
                     embedded = source.extract_embedded_text(page_number)
                     embedded_quality = assess_text(
                         embedded,
@@ -124,6 +157,7 @@ def convert_pdf(
                     blank = None
                     ocr_text: PageText | None = None
                     ocr_quality: QualityAssessment | None = None
+                    ocr_diagnostics: dict[str, Any] = {}
                     needs_ocr = config.force_ocr or not embedded_quality.acceptable
                     if needs_ocr:
                         blank = source.blank_metrics(
@@ -153,6 +187,7 @@ def convert_pdf(
                                     page_width=width,
                                     page_height=height,
                                 )
+                                ocr_diagnostics = backend.last_diagnostics()
                             finally:
                                 ocr_image.unlink(missing_ok=True)
                             ocr_quality = assess_text(
@@ -198,13 +233,7 @@ def convert_pdf(
                         builder.images_directory,
                         config,
                     )
-                    builder.add_page(
-                        page_number=page_number,
-                        width_points=width,
-                        height_points=height,
-                        image=image,
-                        page_text=selected_text,
-                    )
+                    debug.record_rendered(page_number, image)
                     anomalies = list(selected_quality.anomalies)
                     if blank is not None and blank.visually_blank:
                         anomalies.append("visual_blank")
@@ -212,51 +241,69 @@ def convert_pdf(
                         anomalies.append("ocr_disabled_for_unacceptable_text")
                     if attempted_ocr and ocr_text is not None and not ocr_text.words:
                         anomalies.append("ocr_returned_no_words")
-                    reports.append(
-                        PageReport(
+                    report = PageReport(
+                        page_number=page_number,
+                        width_points=round(width, 4),
+                        height_points=round(height, 4),
+                        selected_source=selected_text.source,
+                        selected_score=selected_quality.score,
+                        selected_acceptable=selected_quality.acceptable,
+                        selected_characters=len(selected_text.text),
+                        selected_words=len(selected_text.words),
+                        selected_metrics=dict(selected_quality.metrics),
+                        anomalies=list(dict.fromkeys(anomalies)),
+                        embedded_score=embedded_quality.score,
+                        embedded_acceptable=embedded_quality.acceptable,
+                        embedded_characters=len(embedded.text),
+                        embedded_words=len(embedded.words),
+                        embedded_anomalies=list(embedded_quality.anomalies),
+                        embedded_metrics=dict(embedded_quality.metrics),
+                        attempted_ocr=attempted_ocr,
+                        ocr_score=ocr_quality.score if ocr_quality is not None else None,
+                        ocr_acceptable=(
+                            ocr_quality.acceptable if ocr_quality is not None else None
+                        ),
+                        ocr_characters=len(ocr_text.text) if ocr_text is not None else None,
+                        ocr_words=len(ocr_text.words) if ocr_text is not None else None,
+                        ocr_mean_confidence=(
+                            ocr_text.mean_confidence if ocr_text is not None else None
+                        ),
+                        ocr_anomalies=(
+                            list(ocr_quality.anomalies) if ocr_quality is not None else []
+                        ),
+                        ocr_metrics=(dict(ocr_quality.metrics) if ocr_quality is not None else {}),
+                        fallback_reason=fallback_reason,
+                        visual_blank=blank.visually_blank if blank is not None else None,
+                        blank_metrics=blank.to_dict() if blank is not None else {},
+                        image_strategy=image.strategy,
+                        image_media_type=image.media_type,
+                        image_pixel_width=image.pixel_width,
+                        image_pixel_height=image.pixel_height,
+                        image_bytes=image.path.stat().st_size,
+                        image_sha256=image.sha256,
+                        text_sha256=sha256_text(selected_text.text),
+                        sample=compact_sample(selected_text.text),
+                        ocr_psm_attempts=[
+                            int(value) for value in ocr_diagnostics.get("psm_attempts", [])
+                        ],
+                        ocr_selected_psm=(
+                            int(ocr_diagnostics["selected_psm"])
+                            if "selected_psm" in ocr_diagnostics
+                            else None
+                        ),
+                        ocr_sparse_text_retry_recovered_words=bool(
+                            ocr_diagnostics.get("sparse_text_retry_recovered_words", False)
+                        ),
+                    )
+                    reports.append(report)
+                    pending_pages.append(
+                        _PendingPage(
                             page_number=page_number,
-                            width_points=round(width, 4),
-                            height_points=round(height, 4),
-                            selected_source=selected_text.source,
-                            selected_score=selected_quality.score,
-                            selected_acceptable=selected_quality.acceptable,
-                            selected_characters=len(selected_text.text),
-                            selected_words=len(selected_text.words),
-                            selected_metrics=dict(selected_quality.metrics),
-                            anomalies=list(dict.fromkeys(anomalies)),
-                            embedded_score=embedded_quality.score,
-                            embedded_acceptable=embedded_quality.acceptable,
-                            embedded_characters=len(embedded.text),
-                            embedded_words=len(embedded.words),
-                            embedded_anomalies=list(embedded_quality.anomalies),
-                            embedded_metrics=dict(embedded_quality.metrics),
-                            attempted_ocr=attempted_ocr,
-                            ocr_score=ocr_quality.score if ocr_quality is not None else None,
-                            ocr_acceptable=(
-                                ocr_quality.acceptable if ocr_quality is not None else None
-                            ),
-                            ocr_characters=len(ocr_text.text) if ocr_text is not None else None,
-                            ocr_words=len(ocr_text.words) if ocr_text is not None else None,
-                            ocr_mean_confidence=(
-                                ocr_text.mean_confidence if ocr_text is not None else None
-                            ),
-                            ocr_anomalies=(
-                                list(ocr_quality.anomalies) if ocr_quality is not None else []
-                            ),
-                            ocr_metrics=(
-                                dict(ocr_quality.metrics) if ocr_quality is not None else {}
-                            ),
-                            fallback_reason=fallback_reason,
-                            visual_blank=blank.visually_blank if blank is not None else None,
-                            blank_metrics=blank.to_dict() if blank is not None else {},
-                            image_strategy=image.strategy,
-                            image_media_type=image.media_type,
-                            image_pixel_width=image.pixel_width,
-                            image_pixel_height=image.pixel_height,
-                            image_bytes=image.path.stat().st_size,
-                            image_sha256=image.sha256,
-                            text_sha256=sha256_text(selected_text.text),
-                            sample=compact_sample(selected_text.text),
+                            width=width,
+                            height=height,
+                            image=image,
+                            text=selected_text,
+                            report=report,
                         )
                     )
                     if progress is not None:
@@ -274,9 +321,123 @@ def convert_pdf(
 
                     source.release_page_cache()
 
-                builder.finalize(source.bookmarks())
+                structure_inputs = [
+                    PageStructureInput(
+                        page_number=item.page_number,
+                        width=item.width,
+                        height=item.height,
+                        text=item.text,
+                    )
+                    for item in pending_pages
+                ]
+                if config.running_text_mode == "auto":
+                    running_result = remove_running_text(
+                        structure_inputs,
+                        header_ratio=config.header_margin_ratio,
+                        footer_ratio=config.footer_margin_ratio,
+                        minimum_pages=config.running_text_min_pages,
+                        minimum_fraction=config.running_text_min_fraction,
+                    )
+                else:
+                    running_result = RunningTextResult(
+                        pages=tuple(item.text for item in pending_pages),
+                        removed_counts=tuple(0 for _ in pending_pages),
+                        removed_signatures=tuple(() for _ in pending_pages),
+                        signatures=(),
+                    )
+
+                filtered_structure_inputs: list[PageStructureInput] = []
+                for item, filtered, removed, signatures in zip(
+                    pending_pages,
+                    running_result.pages,
+                    running_result.removed_counts,
+                    running_result.removed_signatures,
+                    strict=True,
+                ):
+                    item.text = filtered
+                    item.report.selected_characters = len(filtered.text)
+                    item.report.selected_words = len(filtered.words)
+                    item.report.text_sha256 = sha256_text(filtered.text)
+                    item.report.sample = compact_sample(filtered.text)
+                    item.report.running_text_removed_words = removed
+                    item.report.running_text_signatures = list(signatures)
+                    debug.record_selected(
+                        item.page_number,
+                        filtered,
+                        removed_words=removed,
+                        signatures=list(signatures),
+                    )
+                    builder.add_page(
+                        page_number=item.page_number,
+                        width_points=item.width,
+                        height_points=item.height,
+                        image=item.image,
+                        page_text=filtered,
+                    )
+                    filtered_structure_inputs.append(
+                        PageStructureInput(
+                            page_number=item.page_number,
+                            width=item.width,
+                            height=item.height,
+                            text=filtered,
+                        )
+                    )
+
+                pdf_bookmarks = source.bookmarks()
+                selected_page_set = set(selected_pages)
+                selected_pdf_bookmarks = [
+                    bookmark
+                    for bookmark in pdf_bookmarks
+                    if bookmark.page_number in selected_page_set
+                ]
+                generated_candidates: list[dict[str, object]] = []
+                if config.toc_mode == "none":
+                    chosen_bookmarks = []
+                    toc_source = "none"
+                elif pdf_bookmarks:
+                    chosen_bookmarks = selected_pdf_bookmarks
+                    toc_source = (
+                        "pdf_bookmarks"
+                        if chosen_bookmarks
+                        else "publication_title_fallback_no_selected_bookmarks"
+                    )
+                elif config.toc_mode == "auto":
+                    chosen_bookmarks, candidates = detect_toc_candidates(
+                        filtered_structure_inputs,
+                        confidence_threshold=config.toc_confidence_threshold,
+                    )
+                    generated_candidates = [candidate.to_dict() for candidate in candidates]
+                    toc_source = (
+                        "auto_headings" if chosen_bookmarks else "publication_title_fallback"
+                    )
+                else:
+                    chosen_bookmarks = []
+                    toc_source = "publication_title_fallback"
+                structure_summary: dict[str, Any] = {
+                    "running_text": {
+                        "mode": config.running_text_mode,
+                        "signatures": list(running_result.signatures),
+                        "removed_words": sum(running_result.removed_counts),
+                        "affected_pages": sum(count > 0 for count in running_result.removed_counts),
+                        "visual_page_modified": False,
+                    },
+                    "toc": {
+                        "mode": config.toc_mode,
+                        "source": toc_source,
+                        "pdf_bookmark_count": len(pdf_bookmarks),
+                        "entry_count": len(chosen_bookmarks),
+                        "generated_candidates": generated_candidates,
+                    },
+                }
+
+                builder.finalize(chosen_bookmarks)
                 builder.package(staged_epub)
                 contract = assert_epub_contract(staged_epub)
+                debug.record_packaged(
+                    staged_epub,
+                    contract=contract,
+                    structure=structure_summary,
+                )
                 try:
                     llm_summary = review_flagged_pages(reports, config)
                 except LLMReviewError as exc:
@@ -299,6 +460,8 @@ def convert_pdf(
                     backend_info=backend_info,
                     llm_summary=llm_summary,
                     contract=contract,
+                    structure=structure_summary,
+                    debug_summary=debug.summary(),
                 )
                 qa_payload = qa.to_dict()
                 staged_qa.write_bytes(stable_json_bytes(qa_payload))
@@ -359,6 +522,8 @@ def _build_qa_report(
     backend_info: dict[str, Any] | None,
     llm_summary: dict[str, Any],
     contract: dict[str, Any],
+    structure: dict[str, Any],
+    debug_summary: dict[str, Any],
 ) -> QAReport:
     source_counts: dict[str, int] = {"embedded": 0, "ocr": 0, "none": 0}
     image_counts: dict[str, int] = {"embedded": 0, "rendered": 0}
@@ -389,6 +554,10 @@ def _build_qa_report(
         "text_source_pages": source_counts,
         "image_strategy_pages": image_counts,
         "ocr_attempted_pages": sum(report.attempted_ocr for report in reports),
+        "ocr_sparse_text_retry_pages": sum(len(report.ocr_psm_attempts) > 1 for report in reports),
+        "ocr_sparse_text_retry_recovered_pages": sum(
+            report.ocr_sparse_text_retry_recovered_words for report in reports
+        ),
         "visually_blank_pages": sum(report.visual_blank is True for report in reports),
         "pages_with_anomalies": sum(bool(report.anomalies) for report in reports),
         "pages_below_quality_threshold": sum(not report.selected_acceptable for report in reports),
@@ -396,7 +565,10 @@ def _build_qa_report(
         "mean_selected_quality": round(fmean(scores), 4) if scores else None,
         "mean_ocr_confidence": round(fmean(confidences), 4) if confidences else None,
         "epub_contract": contract,
-        "streaming_model": "one PDF page and one full-resolution raster retained at a time",
+        "streaming_model": (
+            "one PDF page and one full-resolution raster retained in memory at a time; "
+            "lightweight selected word boxes are retained for cross-page structure analysis"
+        ),
         "atomic_commit": "EPUB and QA staged, validated, fsynced, and rollback-protected",
     }
     return QAReport(
@@ -417,6 +589,8 @@ def _build_qa_report(
         summary=summary,
         pages=reports,
         llm=llm_summary,
+        structure=structure,
+        debug=debug_summary,
     )
 
 
@@ -440,6 +614,7 @@ def _publication_identifier(
         "image_mode": config.image_mode,
         "jpeg_quality": config.jpeg_quality,
         "image_source": config.image_source,
+        "output_profile": config.output_profile,
         "ocr_backend": config.ocr_backend,
         "ocr_languages": config.ocr_languages,
         "ocr_dpi": config.ocr_dpi,
@@ -449,6 +624,13 @@ def _publication_identifier(
         "quality_threshold": config.quality_threshold,
         "minimum_text_characters": config.minimum_text_characters,
         "ocr_improvement_margin": config.ocr_improvement_margin,
+        "running_text_mode": config.running_text_mode,
+        "header_margin_ratio": config.header_margin_ratio,
+        "footer_margin_ratio": config.footer_margin_ratio,
+        "running_text_min_pages": config.running_text_min_pages,
+        "running_text_min_fraction": config.running_text_min_fraction,
+        "toc_mode": config.toc_mode,
+        "toc_confidence_threshold": config.toc_confidence_threshold,
     }
     fingerprint = json.dumps(
         reproducible,
