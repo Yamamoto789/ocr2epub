@@ -1,7 +1,7 @@
-"""ocr2epub: fixed-layout EPUB 3 generation with searchable page text."""
+"""ocr2epub: reflowable EPUB 3 generation with selectable OCR text."""
 
 from __future__ import annotations
 
 __all__ = ["__version__"]
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

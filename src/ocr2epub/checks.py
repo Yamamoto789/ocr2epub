@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import posixpath
 import re
 import stat
@@ -22,9 +21,6 @@ _OPF_NS = "http://www.idpf.org/2007/opf"
 _DC_NS = "http://purl.org/dc/elements/1.1/"
 _XHTML_NS = "http://www.w3.org/1999/xhtml"
 _EPUB_NS = "http://www.idpf.org/2007/ops"
-_SVG_NS = "http://www.w3.org/2000/svg"
-_VIEWPORT_RE = re.compile(r"^\s*width\s*=\s*(\d+)\s*,\s*height\s*=\s*(\d+)\s*$")
-_STYLE_VALUE_RE = re.compile(r"(?:^|;)\s*(left|top|width|height):\s*(-?\d+(?:\.\d+)?)px")
 _MODIFIED_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _ALLOWED_COMPRESSION = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
 
@@ -166,8 +162,6 @@ def check_epub(path: Path) -> dict[str, Any]:
             if item["media_type"] != "application/xhtml+xml":
                 errors.append(f"spine item is not XHTML: {item['path']}")
                 continue
-            if "svg" not in item["properties"].split():
-                errors.append(f"fixed-layout page manifest item lacks svg property: {item['path']}")
             page_paths.add(item["path"])
             _check_page_document(
                 archive,
@@ -178,10 +172,10 @@ def check_epub(path: Path) -> dict[str, Any]:
                 warnings=warnings,
                 image_references=image_references,
                 stylesheet_references=stylesheet_references,
-                span_counter=lambda amount: _increment(stats, "coordinate_spans", amount),
+                span_counter=lambda amount: _increment(stats, "text_characters", amount),
             )
         stats["page_documents"] = len(page_paths)
-        stats["coordinate_spans"] = int(stats.get("coordinate_spans", 0))
+        stats["text_characters"] = int(stats.get("text_characters", 0))
 
         if nav_items:
             nav = nav_items[0]
@@ -217,13 +211,8 @@ def check_epub(path: Path) -> dict[str, Any]:
                 errors.append(f"referenced stylesheet is not in the manifest: {referenced}")
             elif stylesheet_record["media_type"] != "text/css":
                 errors.append(f"stylesheet has incorrect media type: {referenced}")
-        if len(image_references) != len(page_paths):
-            errors.append(
-                "each fixed-layout page must reference one unique background image "
-                f"(pages={len(page_paths)}, images={len(image_references)})"
-            )
         if not stylesheet_references:
-            errors.append("fixed-layout pages do not reference a packaged stylesheet")
+            errors.append("reflowable pages do not reference a packaged stylesheet")
         for referenced in sorted(stylesheet_references):
             _check_stylesheet(archive, referenced, errors)
 
@@ -322,8 +311,8 @@ def _check_metadata(opf: Any, metadata: Any, errors: list[str]) -> None:
         name = item.get("property")
         if name:
             properties.setdefault(name, []).append((item.text or "").strip())
-    if properties.get("rendition:layout") != ["pre-paginated"]:
-        errors.append("rendition:layout must be pre-paginated")
+    if properties.get("rendition:layout") != ["reflowable"]:
+        errors.append("rendition:layout must be reflowable")
     modified_values = properties.get("dcterms:modified", [])
     modified = modified_values[0] if len(modified_values) == 1 else ""
     if not _MODIFIED_RE.fullmatch(modified):
@@ -332,10 +321,10 @@ def _check_metadata(opf: Any, metadata: Any, errors: list[str]) -> None:
     if not {"visual", "textual"}.issubset(access_modes):
         errors.append("accessibility metadata must declare visual and textual access modes")
     features = set(properties.get("schema:accessibilityFeature", []))
-    if not {"pageNavigation", "readingOrder"}.issubset(features):
-        errors.append(
-            "accessibility metadata must declare pageNavigation and readingOrder features"
-        )
+    if "readingOrder" not in features:
+        errors.append("accessibility metadata must declare the readingOrder feature")
+    if "pageNavigation" in features:
+        errors.append("pageNavigation must not be declared when source page numbers are omitted")
     summaries = [value for value in properties.get("schema:accessibilitySummary", []) if value]
     if len(summaries) != 1:
         errors.append("accessibility summary metadata is missing or duplicated")
@@ -367,25 +356,10 @@ def _check_page_document(
         errors.append(f"page document root is not XHTML html: {path}")
     if root.findall(f".//{{{_XHTML_NS}}}script"):
         errors.append(f"scripts are not allowed in generated page documents: {path}")
-    viewport = None
-    for meta in root.findall(f".//{{{_XHTML_NS}}}meta"):
-        if meta.get("name") == "viewport":
-            viewport = meta.get("content")
-            break
-    match = _VIEWPORT_RE.fullmatch(viewport or "")
-    if not match:
-        errors.append(f"fixed-layout viewport is missing or invalid: {path}")
-        return
-    viewport_width, viewport_height = int(match.group(1)), int(match.group(2))
-    if not 1 <= viewport_width <= 100_000 or not 1 <= viewport_height <= 100_000:
-        errors.append(f"fixed-layout viewport dimensions are outside safety bounds: {path}")
-
     page_directory = PurePosixPath(path).parent
-    images = root.findall(f".//{{{_SVG_NS}}}image")
-    if len(images) != 1:
-        errors.append(f"page must contain exactly one SVG background image: {path}")
+    images = root.findall(f".//{{{_XHTML_NS}}}img")
     for image in images:
-        href = image.get("href") or image.get("{http://www.w3.org/1999/xlink}href") or ""
+        href = image.get("src") or ""
         resolved = _resolve_member(
             page_directory,
             href,
@@ -400,14 +374,8 @@ def _check_page_document(
             errors.append(f"page image reference is missing: {path} -> {resolved}")
         if resolved not in manifest_by_path:
             errors.append(f"page image reference is not manifested: {path} -> {resolved}")
-        try:
-            image_width = float(image.get("width") or "0")
-            image_height = float(image.get("height") or "0")
-        except ValueError:
-            errors.append(f"page SVG image dimensions are invalid: {path}")
-        else:
-            if image_width <= 0 or image_height <= 0:
-                errors.append(f"page SVG image dimensions must be positive: {path}")
+        if not (image.get("alt") or "").strip():
+            errors.append(f"page image lacks alternative text: {path}")
 
     links = root.findall(f".//{{{_XHTML_NS}}}link")
     styles = [link for link in links if (link.get("rel") or "").lower() == "stylesheet"]
@@ -430,55 +398,36 @@ def _check_page_document(
     text_layers = [
         item
         for item in root.findall(f".//{{{_XHTML_NS}}}div")
-        if "text-layer" in (item.get("class") or "").split()
+        if "text-content" in (item.get("class") or "").split()
     ]
     if len(text_layers) != 1:
-        errors.append(f"page must contain exactly one searchable text layer: {path}")
+        errors.append(f"page must contain exactly one reflowable text container: {path}")
     source = text_layers[0].get("data-source") if text_layers else None
     if source not in {"embedded", "ocr", "none"}:
-        errors.append(f"page text layer has invalid data-source: {path}")
+        errors.append(f"page text container has invalid data-source: {path}")
 
-    spans = root.findall(f".//{{{_XHTML_NS}}}span")
-    count = 0
-    for span in spans:
-        classes = (span.get("class") or "").split()
-        if "ocr-word" not in classes:
-            continue
-        count += 1
-        values = {
-            key: float(value) for key, value in _STYLE_VALUE_RE.findall(span.get("style") or "")
-        }
-        if set(values) != {"left", "top", "width", "height"}:
-            errors.append(f"OCR span lacks complete coordinates in {path}")
-            continue
-        if not all(math.isfinite(value) for value in values.values()):
-            errors.append(f"OCR span has non-finite coordinates in {path}")
-        if values["left"] < -0.1 or values["top"] < -0.1:
-            errors.append(f"OCR span has negative coordinates in {path}")
-        if values["width"] <= 0 or values["height"] <= 0:
-            errors.append(f"OCR span has non-positive dimensions in {path}")
-        if values["left"] + values["width"] > viewport_width + 1.1:
-            errors.append(f"OCR span exceeds viewport width in {path}")
-        if values["top"] + values["height"] > viewport_height + 1.1:
-            errors.append(f"OCR span exceeds viewport height in {path}")
-        if not "".join(span.itertext()).strip():
-            errors.append(f"OCR span is empty in {path}")
-    span_counter(count)
-    if source in {"embedded", "ocr"} and count == 0:
-        errors.append(f"nonblank text source has no searchable spans: {path}")
-    elif source == "none" and count:
-        errors.append(f"source=none page unexpectedly contains searchable spans: {path}")
-    elif count == 0:
-        warnings.append(f"page has no searchable text spans: {path}")
-    pagebreaks = [
+    text_value = "".join(text_layers[0].itertext()).strip() if text_layers else ""
+    span_counter(len(text_value))
+    if source in {"embedded", "ocr"} and not text_value:
+        errors.append(f"nonblank text source has no reflowable text: {path}")
+    elif source == "none" and text_value:
+        errors.append(f"source=none page unexpectedly contains reflowable text: {path}")
+    elif not text_value and not images:
+        warnings.append(f"page has neither text nor retained images: {path}")
+    page_sections = [
         item
         for item in root.findall(f".//{{{_XHTML_NS}}}section")
-        if item.get(f"{{{_EPUB_NS}}}type") == "pagebreak"
+        if "page" in (item.get("class") or "").split()
     ]
-    if len(pagebreaks) != 1:
-        errors.append(f"page must contain exactly one epub:type=pagebreak section: {path}")
-    elif not (pagebreaks[0].get("aria-label") or "").strip():
-        errors.append(f"pagebreak lacks an accessible label: {path}")
+    if len(page_sections) != 1:
+        errors.append(f"page document must contain exactly one anchored section: {path}")
+    elif not (page_sections[0].get("id") or "").strip():
+        errors.append(f"page section lacks a navigation anchor: {path}")
+    if any(
+        item.get(f"{{{_EPUB_NS}}}type") == "pagebreak"
+        for item in root.findall(f".//{{{_XHTML_NS}}}span")
+    ):
+        errors.append(f"source page-number marker must not be exposed: {path}")
 
 
 def _check_nav_document(
@@ -501,11 +450,11 @@ def _check_nav_document(
         errors.append("scripts are not allowed in nav.xhtml")
     navs = root.findall(f".//{{{_XHTML_NS}}}nav")
     toc = [nav for nav in navs if nav.get(f"{{{_EPUB_NS}}}type") == "toc"]
-    page_list = [nav for nav in navs if nav.get(f"{{{_EPUB_NS}}}type") == "page-list"]
     if len(toc) != 1:
         errors.append("nav document must contain exactly one epub:type=toc")
-    if len(page_list) != 1:
-        errors.append("nav document must contain exactly one epub:type=page-list")
+    page_lists = [nav for nav in navs if nav.get(f"{{{_EPUB_NS}}}type") == "page-list"]
+    if page_lists:
+        errors.append("nav document must not expose a source-PDF page list")
     base = PurePosixPath(path).parent
     anchors = root.findall(f".//{{{_XHTML_NS}}}a")
     if not anchors:
@@ -612,11 +561,11 @@ def _check_stylesheet(
     compact = re.sub(r"\s+", " ", css).casefold()
     if "@import" in compact or re.search(r"url\s*\(\s*['\"]?(?:https?:|//)", compact):
         errors.append(f"stylesheet must not load remote resources: {path}")
-    for selector in (".page", ".page-art", ".text-layer", ".ocr-word"):
+    for selector in (".page", ".text-content", "figure img"):
         if selector not in compact:
             errors.append(f"stylesheet lacks required generated selector {selector}: {path}")
-    if "position: absolute" not in compact and "position:absolute" not in compact:
-        errors.append(f"stylesheet lacks absolute positioning required by the text layer: {path}")
+    if "user-select: text" not in compact and "user-select:text" not in compact:
+        errors.append(f"stylesheet does not preserve selectable body text: {path}")
 
 
 def _read_xml(

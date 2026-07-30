@@ -5,7 +5,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 TextSource = Literal["embedded", "ocr", "none"]
-ImageStrategy = Literal["embedded", "rendered"]
+ImageStrategy = Literal["embedded", "rendered", "none"]
+ImageRole = Literal["cover", "illustration", "fallback"]
 MetricValue = float | int | bool
 
 
@@ -69,6 +70,7 @@ class PageImageAsset:
     pixel_width: int
     pixel_height: int
     sha256: str
+    role: ImageRole = "illustration"
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +117,8 @@ class PageReport:
     image_sha256: str
     text_sha256: str
     sample: str
+    retained_image_count: int = 0
+    retained_image_roles: list[str] = field(default_factory=list)
     llm_reviews: list[dict[str, Any]] = field(default_factory=list)
     running_text_removed_words: int = 0
     running_text_signatures: list[str] = field(default_factory=list)

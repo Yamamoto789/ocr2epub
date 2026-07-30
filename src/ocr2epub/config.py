@@ -37,8 +37,8 @@ class ConversionConfig:
     running_text_mode: RunningTextMode = "auto"
     header_margin_ratio: float = 0.08
     footer_margin_ratio: float = 0.08
-    running_text_min_pages: int = 4
-    running_text_min_fraction: float = 0.25
+    running_text_min_pages: int = 3
+    running_text_min_fraction: float = 0.002
     toc_mode: TocMode = "auto"
     toc_confidence_threshold: float = 0.68
     debug_directory: str | None = None
@@ -96,8 +96,8 @@ class ConversionConfig:
             raise ConfigurationError("footer_margin_ratio must be between 0.01 and 0.25")
         if self.running_text_min_pages < 2:
             raise ConfigurationError("running_text_min_pages must be at least 2")
-        if not 0.05 <= self.running_text_min_fraction <= 1.0:
-            raise ConfigurationError("running_text_min_fraction must be between 0.05 and 1.0")
+        if not 0.001 <= self.running_text_min_fraction <= 1.0:
+            raise ConfigurationError("running_text_min_fraction must be between 0.001 and 1.0")
         if not 0.5 <= self.toc_confidence_threshold <= 1.0:
             raise ConfigurationError("toc_confidence_threshold must be between 0.5 and 1.0")
         if not 0.0 <= self.quality_threshold <= 1.0:
@@ -149,9 +149,8 @@ class ConversionConfig:
     def resolved(self) -> ConversionConfig:
         """Resolve a named output profile into explicit rendering settings.
 
-        ``custom`` preserves the caller's exact image settings. Named profiles force a
-        complete page render so their size/quality promise cannot be bypassed by a large
-        embedded raster or lose PDF vector/text overlays.
+        ``custom`` preserves the caller's exact image settings. Named profiles select
+        deterministic settings for retained covers, illustrations, and no-text fallbacks.
         """
 
         presets: dict[OutputProfile, dict[str, Any]] = {

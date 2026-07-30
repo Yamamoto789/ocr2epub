@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -266,6 +267,146 @@ class PDFSource:
             sha256=sha256_file(destination),
         )
 
+    def create_retained_images(
+        self,
+        page_number: int,
+        destination_directory: Path,
+        config: ConversionConfig,
+        *,
+        page_text: PageText,
+        visually_blank: bool,
+    ) -> tuple[PageImageAsset, ...]:
+        """Create only images that carry information not represented by EPUB text.
+
+        A scanned PDF commonly exposes one raster covering the entire page. That raster is
+        the OCR source, not an illustration, and retaining it beside recognized text would
+        turn the EPUB back into a page-image book. Full pages are therefore kept only for the
+        publication cover, visually rich internal covers, or as a last-resort fallback when
+        no text could be recovered. Independently placed, substantial images are cropped as
+        illustrations.
+        """
+
+        if page_number == 1 or self._looks_like_internal_cover(page_number, page_text):
+            return (
+                replace(
+                    self.create_page_image(page_number, destination_directory, config), role="cover"
+                ),
+            )
+        if page_text.source == "none" and not visually_blank:
+            return (
+                replace(
+                    self.create_page_image(page_number, destination_directory, config),
+                    role="fallback",
+                ),
+            )
+        if visually_blank:
+            return ()
+        return self._create_illustration_images(page_number, destination_directory, config)
+
+    def _looks_like_internal_cover(self, page_number: int, page_text: PageText) -> bool:
+        if len(page_text.words) > 5:
+            return False
+        page = self.page(page_number)
+        try:
+            pixmap = page.get_pixmap(
+                dpi=36,
+                colorspace=pymupdf.csGRAY,
+                alpha=False,
+                annots=True,
+            )
+            image = Image.frombytes("L", (pixmap.width, pixmap.height), pixmap.samples)
+            histogram = image.histogram()
+            ink_fraction = sum(histogram[:221]) / max(sum(histogram), 1)
+            return ink_fraction >= 0.45 and image.entropy() >= 2.0
+        except Exception:
+            return False
+
+    def _create_illustration_images(
+        self,
+        page_number: int,
+        destination_directory: Path,
+        config: ConversionConfig,
+    ) -> tuple[PageImageAsset, ...]:
+        page = self.page(page_number)
+        page_area = max(float(page.rect.width * page.rect.height), 1.0)
+        candidates: list[tuple[float, float, float, float]] = []
+        for info in self.page_image_info(page_number):
+            bbox = _tuple4(info.get("bbox"))
+            transform = _tuple6(info.get("transform"))
+            if bbox is None or transform is None:
+                continue
+            width = max(0.0, bbox[2] - bbox[0])
+            height = max(0.0, bbox[3] - bbox[1])
+            coverage = width * height / page_area
+            axis_aligned = abs(transform[1]) < 1e-5 and abs(transform[2]) < 1e-5
+            if (
+                not axis_aligned
+                or coverage < 0.03
+                or coverage > 0.72
+                or width < float(page.rect.width) * 0.12
+                or height < float(page.rect.height) * 0.08
+            ):
+                continue
+            clipped = (
+                max(0.0, bbox[0]),
+                max(0.0, bbox[1]),
+                min(float(page.rect.width), bbox[2]),
+                min(float(page.rect.height), bbox[3]),
+            )
+            if any(_bbox_overlap_ratio(clipped, existing) >= 0.9 for existing in candidates):
+                continue
+            candidates.append(clipped)
+
+        assets: list[PageImageAsset] = []
+        destination_directory.mkdir(parents=True, exist_ok=True)
+        for index, bbox in enumerate(candidates, start=1):
+            suffix = ".jpg" if config.image_format == "jpeg" else ".png"
+            destination = (
+                destination_directory / f"illustration-{page_number:06d}-{index:02d}{suffix}"
+            )
+            colorspace = pymupdf.csRGB if config.image_mode == "rgb" else pymupdf.csGRAY
+            try:
+                pixmap = page.get_pixmap(
+                    dpi=config.image_dpi,
+                    colorspace=colorspace,
+                    alpha=False,
+                    annots=True,
+                    clip=pymupdf.Rect(bbox),
+                )
+                mode = "RGB" if colorspace == pymupdf.csRGB else "L"
+                image = Image.frombytes(mode, (pixmap.width, pixmap.height), pixmap.samples)
+                if config.image_format == "jpeg":
+                    image.save(
+                        destination,
+                        format="JPEG",
+                        quality=config.jpeg_quality,
+                        optimize=False,
+                        progressive=False,
+                        subsampling=0,
+                    )
+                    media_type = "image/jpeg"
+                else:
+                    image.save(destination, format="PNG", optimize=False)
+                    media_type = "image/png"
+            except Exception as exc:
+                raise PDFError(
+                    f"illustration rendering failed on page {page_number}: {exc}"
+                ) from exc
+            assets.append(
+                PageImageAsset(
+                    path=destination,
+                    href=f"../images/{destination.name}",
+                    media_type=media_type,
+                    strategy="rendered",
+                    page_bbox=bbox,
+                    pixel_width=image.width,
+                    pixel_height=image.height,
+                    sha256=sha256_file(destination),
+                    role="illustration",
+                )
+            )
+        return tuple(assets)
+
     def _try_extract_full_page_image(
         self,
         page_number: int,
@@ -427,6 +568,20 @@ def _tuple6(value: Any) -> tuple[float, float, float, float, float, float] | Non
     if len(items) != 6 or not all(math.isfinite(item) for item in items):
         return None
     return items[0], items[1], items[2], items[3], items[4], items[5]
+
+
+def _bbox_overlap_ratio(
+    first: tuple[float, float, float, float],
+    second: tuple[float, float, float, float],
+) -> float:
+    left = max(first[0], second[0])
+    top = max(first[1], second[1])
+    right = min(first[2], second[2])
+    bottom = min(first[3], second[3])
+    intersection = max(0.0, right - left) * max(0.0, bottom - top)
+    first_area = max(0.0, first[2] - first[0]) * max(0.0, first[3] - first[1])
+    second_area = max(0.0, second[2] - second[0]) * max(0.0, second[3] - second[1])
+    return intersection / max(min(first_area, second_area), 1e-6)
 
 
 def _percentile_from_histogram(histogram: list[int], quantile: float) -> int:

@@ -22,7 +22,7 @@ from ocr2epub.util import sha256_file
         ("mobile", 110, 78),
     ],
 )
-def test_output_profiles_resolve_to_explicit_full_page_rendering(
+def test_output_profiles_resolve_to_explicit_retained_image_settings(
     profile: OutputProfile,
     dpi: int,
     quality: int,
@@ -96,15 +96,19 @@ def test_accessibility_metadata_and_page_semantics_are_packaged(
     with zipfile.ZipFile(output) as archive:
         opf = archive.read("OEBPS/package.opf").decode("utf-8")
         page = archive.read("OEBPS/pages/page-000001.xhtml").decode("utf-8")
+        nav = archive.read("OEBPS/nav.xhtml").decode("utf-8")
     assert '<meta property="schema:accessMode">visual</meta>' in opf
     assert '<meta property="schema:accessMode">textual</meta>' in opf
-    assert "illustrations do not have individual alternative descriptions" in opf
-    assert 'epub:type="pagebreak"' in page
-    assert 'aria-label="Page 1"' in page
+    assert "Body content is stored as reflowable, selectable text" in opf
+    assert '<meta property="rendition:layout">reflowable</meta>' in opf
+    assert 'epub:type="pagebreak"' not in page
+    assert 'id="section-000001"' in page
+    assert 'epub:type="page-list"' not in nav
+    assert "pages/page-000001.xhtml#content-000001-" in nav
     assert result.qa_report["structure"]["toc"]["source"] == "pdf_bookmarks"
 
 
-def test_mobile_profile_keeps_image_and_viewport_aspect_ratio(
+def test_mobile_profile_keeps_responsive_cover_image(
     embedded_pdf: Path,
     tmp_path: Path,
 ) -> None:
@@ -119,7 +123,9 @@ def test_mobile_profile_keeps_image_and_viewport_aspect_ratio(
         with archive.open(image_name) as stream, Image.open(stream) as image:
             width, height = image.size
         page = archive.read("OEBPS/pages/page-000001.xhtml").decode("utf-8")
-    assert f"width={width},height={height}" in page
+    assert width > 0 and height > 0
+    assert "<img " in page
+    assert 'meta name="viewport"' not in page
 
 
 def test_no_bookmark_pdf_gets_deterministic_heading_toc(tmp_path: Path) -> None:

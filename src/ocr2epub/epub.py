@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import difflib
 import html
-import math
 import shutil
+import unicodedata
 import uuid
 import zipfile
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -20,17 +22,26 @@ _DC_NS: Final = "http://purl.org/dc/elements/1.1/"
 
 
 @dataclass(frozen=True, slots=True)
+class EpubImageEntry:
+    image_id: str
+    image_path: str
+    image_media_type: str
+    role: str
+
+
+@dataclass(frozen=True, slots=True)
+class EpubParagraphEntry:
+    paragraph_id: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class EpubPageEntry:
     source_page_number: int
     page_id: str
     xhtml_path: str
-    width_points: float
-    height_points: float
-    viewport_width: int
-    viewport_height: int
-    image_id: str
-    image_path: str
-    image_media_type: str
+    images: tuple[EpubImageEntry, ...]
+    paragraphs: tuple[EpubParagraphEntry, ...]
 
 
 @dataclass(slots=True)
@@ -92,40 +103,42 @@ class EpubBuilder:
         page_number: int,
         width_points: float,
         height_points: float,
-        image: PageImageAsset,
+        images: tuple[PageImageAsset, ...],
         page_text: PageText,
     ) -> EpubPageEntry:
-        if image.strategy == "rendered" and _covers_page(
-            image.page_bbox,
-            width_points=width_points,
-            height_points=height_points,
-        ):
-            viewport_width = image.pixel_width
-            viewport_height = image.pixel_height
-        else:
-            viewport_width = max(1, round(width_points * self.image_dpi / 72.0))
-            viewport_height = max(1, round(height_points * self.image_dpi / 72.0))
-        page_id = f"page-{page_number:06d}"
-        image_id = f"img-{page_number:06d}"
-        xhtml_path = f"pages/{page_id}.xhtml"
-        image_path = f"images/{image.path.name}"
+        del width_points, height_points
+        page_id = f"section-{page_number:06d}"
+        xhtml_path = f"pages/page-{page_number:06d}.xhtml"
+        image_entries = tuple(
+            EpubImageEntry(
+                image_id=f"img-{page_number:06d}-{index:02d}",
+                image_path=f"images/{image.path.name}",
+                image_media_type=image.media_type,
+                role=image.role,
+            )
+            for index, image in enumerate(images, start=1)
+        )
+        paragraph_entries = tuple(
+            EpubParagraphEntry(
+                paragraph_id=f"content-{page_number:06d}-{index:03d}",
+                text=paragraph,
+            )
+            for index, paragraph in enumerate(_text_paragraphs(page_text), start=1)
+            if paragraph.strip()
+        )
         entry = EpubPageEntry(
             source_page_number=page_number,
             page_id=page_id,
             xhtml_path=xhtml_path,
-            width_points=width_points,
-            height_points=height_points,
-            viewport_width=viewport_width,
-            viewport_height=viewport_height,
-            image_id=image_id,
-            image_path=image_path,
-            image_media_type=image.media_type,
+            images=image_entries,
+            paragraphs=paragraph_entries,
         )
         xhtml = _page_xhtml(
             entry=entry,
-            image=image,
+            images=images,
             page_text=page_text,
             language=self.language,
+            publication_title=self.title,
         )
         (self.oebps / xhtml_path).write_text(xhtml, encoding="utf-8", newline="\n")
         self.pages.append(entry)
@@ -197,70 +210,37 @@ def _zip_info(
 def _page_xhtml(
     *,
     entry: EpubPageEntry,
-    image: PageImageAsset,
+    images: tuple[PageImageAsset, ...],
     page_text: PageText,
     language: str,
+    publication_title: str,
 ) -> str:
-    sx = entry.viewport_width / max(entry.width_points, 1e-6)
-    sy = entry.viewport_height / max(entry.height_points, 1e-6)
-    image_bbox = image.page_bbox
-    ix = _number(image_bbox[0] * sx)
-    iy = _number(image_bbox[1] * sy)
-    iw = _number(max(0.0, image_bbox[2] - image_bbox[0]) * sx)
-    ih = _number(max(0.0, image_bbox[3] - image_bbox[1]) * sy)
-    spans = "\n".join(
-        _word_span(word, sx=sx, sy=sy, viewport=(entry.viewport_width, entry.viewport_height))
-        for word in page_text.words
-        if word.text.strip()
-    )
-    title = f"Page {entry.source_page_number}"
     source = html.escape(page_text.source, quote=True)
+    figures = "\n".join(_figure_xhtml(image) for image in images)
+    paragraphs = "\n".join(
+        f'        <p id="{paragraph.paragraph_id}">{html.escape(paragraph.text)}</p>'
+        for paragraph in entry.paragraphs
+    )
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html
   xmlns="{_XHTML_NS}"
   xmlns:epub="{_EPUB_NS}"
-  xmlns:svg="http://www.w3.org/2000/svg"
   xml:lang="{html.escape(language, quote=True)}"
   lang="{html.escape(language, quote=True)}">
   <head>
     <meta charset="UTF-8"/>
-    <meta name="viewport" content="width={entry.viewport_width},height={entry.viewport_height}"/>
-    <title>{html.escape(title)}</title>
+    <title>{html.escape(publication_title)}</title>
     <link rel="stylesheet" type="text/css" href="../styles/page.css"/>
   </head>
   <body>
     <section
       id="{entry.page_id}"
       class="page"
-      epub:type="pagebreak"
-      title="{entry.source_page_number}"
-      aria-label="{html.escape(title, quote=True)}"
-      data-pdf-page="{entry.source_page_number}"
-      style="width:{entry.viewport_width}px;height:{entry.viewport_height}px">
-      <svg:svg
-        class="page-art"
-        viewBox="0 0 {entry.viewport_width} {entry.viewport_height}"
-        width="{entry.viewport_width}"
-        height="{entry.viewport_height}"
-        aria-hidden="true"
-        focusable="false">
-        <svg:rect
-          x="0"
-          y="0"
-          width="{entry.viewport_width}"
-          height="{entry.viewport_height}"
-          fill="#ffffff"/>
-        <svg:image
-          href="{html.escape(image.href, quote=True)}"
-          x="{ix}"
-          y="{iy}"
-          width="{iw}"
-          height="{ih}"
-          preserveAspectRatio="none"/>
-      </svg:svg>
-      <div class="text-layer" data-source="{source}" aria-label="Searchable text layer">
-{spans}
+      aria-label="{html.escape(publication_title, quote=True)}">
+{figures}
+      <div class="text-content" data-source="{source}">
+{paragraphs}
       </div>
     </section>
   </body>
@@ -268,55 +248,112 @@ def _page_xhtml(
 """
 
 
-def _word_span(
-    word: WordBox,
-    *,
-    sx: float,
-    sy: float,
-    viewport: tuple[int, int],
-) -> str:
-    viewport_width, viewport_height = viewport
-    x = min(max(word.x0 * sx, 0.0), max(float(viewport_width) - 0.5, 0.0))
-    y = min(max(word.y0 * sy, 0.0), max(float(viewport_height) - 0.5, 0.0))
-    width = min(max(word.width * sx, 0.5), max(float(viewport_width) - x, 0.5))
-    height = min(max(word.height * sy, 0.5), max(float(viewport_height) - y, 0.5))
-    font_size = max(1.0, height * 0.90)
-    visible_characters = [char for char in word.text if not char.isspace()]
-    vertical = (
-        height > width * 2.2
-        and bool(visible_characters)
-        and all(_is_cjk(char) for char in visible_characters)
-    )
-    classes = "ocr-word vertical" if vertical else "ocr-word"
-    confidence = ""
-    if word.confidence is not None and math.isfinite(word.confidence):
-        confidence = f' data-confidence="{_number(word.confidence)}"'
-    style = (
-        f"left:{_number(x)}px;top:{_number(y)}px;width:{_number(width)}px;"
-        f"height:{_number(height)}px;font-size:{_number(font_size)}px"
-    )
+def _figure_xhtml(image: PageImageAsset) -> str:
+    role_class = html.escape(image.role, quote=True)
+    if image.role == "cover":
+        alt = "Book cover"
+    elif image.role == "fallback":
+        alt = "Scanned content; no usable text was recovered"
+    else:
+        alt = "Illustration"
     return (
-        f'        <span class="{classes}" style="{style}"{confidence}>'
-        f"{html.escape(word.text)}</span>"
+        f'      <figure class="{role_class}">\n'
+        f'        <img src="{html.escape(image.href, quote=True)}" '
+        f'alt="{html.escape(alt, quote=True)}"/>\n'
+        "      </figure>"
     )
+
+
+def _text_paragraphs(page_text: PageText) -> list[str]:
+    if not page_text.words:
+        return [line.strip() for line in page_text.text.splitlines() if line.strip()]
+    blocks: dict[int, list[WordBox]] = defaultdict(list)
+    for word in page_text.words:
+        if word.text.strip():
+            blocks[word.block].append(word)
+    ordered_blocks = sorted(
+        blocks.values(),
+        key=lambda words: (
+            min(word.y0 for word in words),
+            min(word.x0 for word in words),
+            min(word.order for word in words),
+        ),
+    )
+    paragraphs: list[str] = []
+    for block_words in ordered_blocks:
+        lines: dict[int, list[WordBox]] = defaultdict(list)
+        for word in block_words:
+            lines[word.line].append(word)
+        ordered_lines = sorted(
+            lines.values(),
+            key=lambda words: (
+                min(word.y0 for word in words),
+                min(word.x0 for word in words),
+                min(word.order for word in words),
+            ),
+        )
+        line_texts = [
+            _join_tokens(
+                [
+                    word.text.strip()
+                    for word in sorted(
+                        words,
+                        key=lambda item: (item.order, item.x0, item.y0),
+                    )
+                    if word.text.strip()
+                ]
+            )
+            for words in ordered_lines
+        ]
+        paragraph = _join_lines([line for line in line_texts if line])
+        if paragraph:
+            paragraphs.append(paragraph)
+    return paragraphs
+
+
+def _join_tokens(tokens: list[str]) -> str:
+    result = ""
+    for token in tokens:
+        if not result:
+            result = token
+        elif _needs_space(result[-1], token[0]):
+            result += " " + token
+        else:
+            result += token
+    return result
+
+
+def _join_lines(lines: list[str]) -> str:
+    result = ""
+    for line in lines:
+        if not result:
+            result = line
+        elif result.endswith("-") and line[0].islower():
+            result = result[:-1] + line
+        elif _needs_space(result[-1], line[0]):
+            result += " " + line
+        else:
+            result += line
+    return result
+
+
+def _needs_space(left: str, right: str) -> bool:
+    no_space_before = set(
+        ",.;:!?)]}"
+        "\u3001\u3002\uff0c\uff0e\uff1a\uff1b\uff01\uff1f"
+        "\u3009\u300b\u300d\u300f\u3011\u3015\u3017\u3019\u301b"
+    )
+    no_space_after = set("([{<\u3008\u300a\u300c\u300e\u3010\u3014\u3016\u3018\u301a")
+    if right in no_space_before or left in no_space_after:
+        return False
+    return not (_is_cjk(left) or _is_cjk(right))
 
 
 def _is_cjk(character: str) -> bool:
-    return "\u3400" <= character <= "\u9fff" or "\uf900" <= character <= "\ufaff"
-
-
-def _covers_page(
-    bbox: tuple[float, float, float, float],
-    *,
-    width_points: float,
-    height_points: float,
-) -> bool:
-    tolerance = 0.01
     return (
-        abs(bbox[0]) <= tolerance
-        and abs(bbox[1]) <= tolerance
-        and abs(bbox[2] - width_points) <= tolerance
-        and abs(bbox[3] - height_points) <= tolerance
+        "\u3400" <= character <= "\u9fff"
+        or "\uf900" <= character <= "\ufaff"
+        or "\u3040" <= character <= "\u30ff"
     )
 
 
@@ -337,17 +374,21 @@ def _package_opf(
         '    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
         '    <item id="style" href="styles/page.css" media-type="text/css"/>',
     ]
-    for index, page in enumerate(pages):
-        image_properties = ' properties="cover-image"' if index == 0 else ""
-        image_href = html.escape(page.image_path, quote=True)
-        manifest_lines.append(
-            f'    <item id="{page.image_id}" href="{image_href}" '
-            f'media-type="{page.image_media_type}"{image_properties}/>'
-        )
+    cover_declared = False
+    for page in pages:
+        for image in page.images:
+            image_properties = ""
+            if image.role == "cover" and not cover_declared:
+                image_properties = ' properties="cover-image"'
+                cover_declared = True
+            image_href = html.escape(image.image_path, quote=True)
+            manifest_lines.append(
+                f'    <item id="{image.image_id}" href="{image_href}" '
+                f'media-type="{image.image_media_type}"{image_properties}/>'
+            )
         page_href = html.escape(page.xhtml_path, quote=True)
         manifest_lines.append(
-            f'    <item id="{page.page_id}" href="{page_href}" '
-            'media-type="application/xhtml+xml" properties="svg"/>'
+            f'    <item id="{page.page_id}" href="{page_href}" media-type="application/xhtml+xml"/>'
         )
     spine_direction = (
         f' page-progression-direction="{page_progression}"'
@@ -367,19 +408,18 @@ def _package_opf(
     <dc:title>{html.escape(title)}</dc:title>
 {creator}    <dc:language>{html.escape(language)}</dc:language>
     <meta property="dcterms:modified">{modified_value}</meta>
-    <meta property="rendition:layout">pre-paginated</meta>
+    <meta property="rendition:layout">reflowable</meta>
     <meta property="rendition:orientation">auto</meta>
     <meta property="rendition:spread">auto</meta>
-    <meta property="rendition:flow">paginated</meta>
+    <meta property="rendition:flow">auto</meta>
     <meta property="schema:accessMode">visual</meta>
     <meta property="schema:accessMode">textual</meta>
     <meta property="schema:accessModeSufficient">visual,textual</meta>
-    <meta property="schema:accessibilityFeature">pageNavigation</meta>
     <meta property="schema:accessibilityFeature">readingOrder</meta>
     <meta property="schema:accessibilitySummary">
-      Each fixed-layout page preserves the original page as an image and provides a
-      coordinate-aligned searchable text layer. OCR text may contain recognition errors, and
-      illustrations do not have individual alternative descriptions.
+      Body content is stored as reflowable, selectable text. The publication retains the
+      cover, independently placed illustrations, and a page image only when no usable text
+      could be recovered. OCR text may contain recognition errors.
     </meta>
   </metadata>
   <manifest>
@@ -406,11 +446,10 @@ def _nav_xhtml(
     toc_items = _bookmark_list(selected_bookmarks, page_by_number)
     if not toc_items:
         first = pages[0]
-        toc_items = f'<ol><li><a href="{first.xhtml_path}">{html.escape(title)}</a></li></ol>'
-    page_items = "\n".join(
-        f'        <li><a href="{page.xhtml_path}">{page.source_page_number}</a></li>'
-        for page in pages
-    )
+        toc_items = (
+            f'<ol><li><a href="{first.xhtml_path}#{first.page_id}">'
+            f"{html.escape(title)}</a></li></ol>"
+        )
     first = pages[0]
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
@@ -428,15 +467,10 @@ def _nav_xhtml(
       <h1>{html.escape(title)}</h1>
       {toc_items}
     </nav>
-    <nav epub:type="page-list" id="page-list" hidden="hidden">
-      <h2>Pages</h2>
-      <ol>
-{page_items}
-      </ol>
-    </nav>
     <nav epub:type="landmarks" id="landmarks" hidden="hidden">
       <h2>Landmarks</h2>
-      <ol><li><a epub:type="bodymatter" href="{first.xhtml_path}">Start</a></li></ol>
+      <ol><li><a epub:type="bodymatter"
+        href="{first.xhtml_path}#{first.page_id}">Start</a></li></ol>
     </nav>
   </body>
 </html>
@@ -452,12 +486,43 @@ def _bookmark_list(bookmarks: list[Bookmark], page_by_number: dict[int, EpubPage
         items: list[str] = []
         for node in nodes:
             page = page_by_number[node.bookmark.page_number]
-            link = f'<a href="{page.xhtml_path}">{html.escape(node.bookmark.title)}</a>'
+            fragment = _bookmark_fragment(node.bookmark, page)
+            link = f'<a href="{page.xhtml_path}#{fragment}">{html.escape(node.bookmark.title)}</a>'
             children = render(node.children) if node.children else ""
             items.append(f"<li>{link}{children}</li>")
         return "<ol>" + "".join(items) + "</ol>"
 
     return render(roots)
+
+
+def _bookmark_fragment(bookmark: Bookmark, page: EpubPageEntry) -> str:
+    if not page.paragraphs:
+        return page.page_id
+    ranked = [
+        (_title_similarity(bookmark.title, paragraph.text), -index, paragraph.paragraph_id)
+        for index, paragraph in enumerate(page.paragraphs)
+    ]
+    return max(ranked)[2]
+
+
+def _title_similarity(left: str, right: str) -> float:
+    normalized_left = _navigation_text_key(left)
+    normalized_right = _navigation_text_key(right)
+    if not normalized_left or not normalized_right:
+        return 0.0
+    score = difflib.SequenceMatcher(None, normalized_left, normalized_right).ratio()
+    if normalized_left in normalized_right or normalized_right in normalized_left:
+        containment = min(len(normalized_left), len(normalized_right)) / max(
+            len(normalized_left),
+            len(normalized_right),
+        )
+        score = max(score, min(1.0, containment + 0.2))
+    return score
+
+
+def _navigation_text_key(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    return "".join(character for character in normalized if character.isalnum())
 
 
 def _bookmark_tree(bookmarks: list[Bookmark]) -> list[_NavNode]:
@@ -477,73 +542,51 @@ def _bookmark_tree(bookmarks: list[Bookmark]) -> list[_NavNode]:
     return roots
 
 
-def _number(value: float) -> str:
-    if abs(value) < 0.0005:
-        value = 0.0
-    return f"{value:.3f}".rstrip("0").rstrip(".")
-
-
 _PAGE_CSS = """@charset "UTF-8";
-html, body {
-  margin: 0;
-  padding: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
+html {
   background: #ffffff;
+  color: #111111;
 }
 body {
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
+  margin: 0;
+  padding: 1rem;
+  font-family: serif;
+  line-height: 1.65;
 }
 .page {
-  position: relative;
   display: block;
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  background: #ffffff;
+  margin: 0 auto;
+  max-width: 42rem;
 }
-.page-art,
-.text-layer {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  padding: 0;
-}
-.page-art {
-  z-index: 0;
-}
-.text-layer {
-  z-index: 1;
-  overflow: hidden;
-  pointer-events: auto;
+.text-content {
   user-select: text;
   -webkit-user-select: text;
 }
-.ocr-word {
-  position: absolute;
+.text-content p {
+  margin: 0 0 0.75em;
+  text-indent: 2em;
+  orphans: 2;
+  widows: 2;
+}
+figure {
+  break-inside: avoid;
+  margin: 1em auto;
+  text-align: center;
+}
+figure img {
   display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 90vh;
+  margin: 0 auto;
+}
+figure.cover {
+  break-after: page;
   margin: 0;
-  padding: 0;
-  overflow: hidden;
-  white-space: pre;
-  line-height: 1;
-  font-family: serif;
-  font-weight: 400;
-  color: rgba(0, 0, 0, 0.001);
-  text-shadow: none;
-  transform-origin: 0 0;
 }
-.ocr-word.vertical {
-  writing-mode: vertical-rl;
-  text-orientation: upright;
-}
-.ocr-word::selection {
-  color: transparent;
-  background: rgba(65, 105, 225, 0.35);
+figure.fallback {
+  break-before: page;
+  break-after: page;
 }
 """

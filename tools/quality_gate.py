@@ -35,7 +35,17 @@ _IGNORED_PARTS = {
     "dist",
 }
 _IGNORED_TOP_LEVEL = {"resource", "tmp"}
-_BUILTINS = frozenset(dir(builtins))
+_BUILTINS = frozenset(dir(builtins)) | frozenset(
+    {
+        "__builtins__",
+        "__cached__",
+        "__file__",
+        "__loader__",
+        "__name__",
+        "__package__",
+        "__spec__",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)

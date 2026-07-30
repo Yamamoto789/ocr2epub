@@ -69,6 +69,8 @@ def complex_visual_pdf(tmp_path: Path) -> Path:
     Image.new("RGB", (120, 120), (25, 45, 220)).save(second_image)
 
     document = pymupdf.open()
+    cover = document.new_page(width=360, height=480)
+    cover.insert_text((110, 220), "Fixture cover", fontsize=24)
     page = document.new_page(width=360, height=480)
     page.insert_image(pymupdf.Rect(35, 45, 145, 155), filename=str(first_image))
     page.insert_image(pymupdf.Rect(215, 245, 325, 355), filename=str(second_image))

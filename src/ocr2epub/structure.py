@@ -6,6 +6,9 @@ import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
 from statistics import median
+from typing import cast
+
+from opencc import OpenCC
 
 from .models import Bookmark, PageText, WordBox
 
@@ -21,6 +24,8 @@ _CHAPTER_RE = re.compile(
 _NUMBERED_HEADING_RE = re.compile(
     r"^(?:\d+(?:\.\d+){0,3}|[一二三四五六七八九十]+[\u3001.\uff0e])\s*\S+"
 )
+_PRINTED_CONTENTS_RE = re.compile(r"(?:目錄|目录)\s*$")
+_S2T = OpenCC("s2t")
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,7 +105,10 @@ def remove_running_text(
             )
             if zone is None:
                 continue
-            normalized = _normalize_running_text(line.text)
+            normalized = _normalize_running_text(
+                line.text,
+                generalize_digits=zone == "footer",
+            )
             if not normalized:
                 continue
             alignment = _alignment(line.center_x, page.width)
@@ -122,7 +130,11 @@ def remove_running_text(
         removed_orders: set[int] = set()
         matched: list[str] = []
         for line, signature in candidates:
-            if signature not in repeated:
+            zone = signature.split(":", 1)[0]
+            if signature not in repeated and not _is_unambiguous_margin_marker(
+                line.text,
+                zone=zone,
+            ):
                 continue
             removed_orders.update(word.order for word in line.words)
             matched.append(signature)
@@ -144,6 +156,40 @@ def remove_running_text(
         removed_signatures=tuple(page_removed_signatures),
         signatures=tuple(sorted(repeated)),
     )
+
+
+def normalize_publication_text(text: str, *, language: str) -> str:
+    """Normalize Chinese metadata without changing non-Traditional publications."""
+
+    normalized_language = language.strip().lower()
+    if normalized_language.startswith("zh-hant") or normalized_language in {"zh-hk", "zh-tw"}:
+        return cast(str, _S2T.convert(text))
+    return text
+
+
+def normalize_bookmarks(
+    bookmarks: list[Bookmark],
+    *,
+    language: str,
+    omit_printed_contents: bool = True,
+) -> list[Bookmark]:
+    """Normalize bookmark labels and omit links back to paper-only contents pages."""
+
+    normalized: list[Bookmark] = []
+    for bookmark in bookmarks:
+        title = normalize_publication_text(bookmark.title, language=language).strip()
+        if not title:
+            continue
+        if omit_printed_contents and _PRINTED_CONTENTS_RE.search(title):
+            continue
+        normalized.append(
+            Bookmark(
+                level=bookmark.level,
+                title=title,
+                page_number=bookmark.page_number,
+            )
+        )
+    return normalized
 
 
 def detect_toc_candidates(
@@ -266,15 +312,26 @@ def _alignment(center_x: float, page_width: float) -> str:
     return "center"
 
 
-def _normalize_running_text(text: str) -> str:
+def _normalize_running_text(text: str, *, generalize_digits: bool = False) -> str:
     normalized = unicodedata.normalize("NFKC", text).casefold().strip()
     normalized = _SPACE_RE.sub(" ", normalized)
-    if _ROMAN_PAGE_RE.fullmatch(normalized):
+    if _ROMAN_PAGE_RE.fullmatch(normalized) or _NUMBERED_PAGE_RE.fullmatch(normalized):
         return "#"
-    if _NUMBERED_PAGE_RE.fullmatch(normalized):
+    if generalize_digits:
         normalized = _DIGITS_RE.sub("#", normalized)
     normalized = normalized.strip(" \t\r\n-\u2013\u2014|\u00b7\u2022.:\uff1a")
     return normalized
+
+
+def _is_unambiguous_margin_marker(text: str, *, zone: str) -> bool:
+    normalized = unicodedata.normalize("NFKC", text).casefold().strip()
+    stripped = normalized.strip(" \t\r\n-\u2013\u2014|\u00b7\u2022.")
+    if _NUMBERED_PAGE_RE.fullmatch(stripped) or _ROMAN_PAGE_RE.fullmatch(stripped):
+        return True
+    # Printed footers commonly combine the changing page number with a book or
+    # chapter label. Restrict this shortcut to short lines in the footer band;
+    # footnotes remain above that band.
+    return zone == "footer" and len(normalized) <= 120 and bool(_DIGITS_RE.search(normalized))
 
 
 def _text_from_words(words: tuple[WordBox, ...]) -> str:

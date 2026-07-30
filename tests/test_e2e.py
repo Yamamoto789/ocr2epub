@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 import json
-import re
 import shutil
 import zipfile
 from pathlib import Path
@@ -39,8 +38,36 @@ def test_embedded_text_pdf_e2e(embedded_pdf: Path, tmp_path: Path) -> None:
     with zipfile.ZipFile(output) as archive:
         xhtml = archive.read("OEBPS/pages/page-000001.xhtml").decode("utf-8")
     assert "Embedded" in xhtml
-    assert "left:" in xhtml and "top:" in xhtml
+    assert '<p id="content-000001-001">Embedded searchable text 2026</p>' in xhtml
+    assert "left:" not in xhtml and "top:" not in xhtml
     assert "Synthetic chapter" in zipfile.ZipFile(output).read("OEBPS/nav.xhtml").decode("utf-8")
+
+
+def test_body_text_page_is_not_packaged_as_a_full_page_image(tmp_path: Path) -> None:
+    pdf = tmp_path / "two-pages.pdf"
+    document = pymupdf.open()
+    cover = document.new_page(width=360, height=480)
+    cover.insert_text((80, 220), "Book cover", fontsize=30)
+    body = document.new_page(width=360, height=480)
+    body.insert_text((45, 100), "This body page must remain real text.", fontsize=16)
+    document.save(pdf)
+    document.close()
+
+    output = tmp_path / "two-pages.epub"
+    result = convert_pdf(
+        pdf,
+        output,
+        config=ConversionConfig(disable_ocr=True, image_dpi=96),
+    )
+
+    assert result.qa_report["pages"][0]["retained_image_roles"] == ["cover"]
+    assert result.qa_report["pages"][1]["retained_image_count"] == 0
+    with zipfile.ZipFile(output) as archive:
+        body_xhtml = archive.read("OEBPS/pages/page-000002.xhtml").decode("utf-8")
+        packaged_images = [name for name in archive.namelist() if name.startswith("OEBPS/images/")]
+    assert "This body page must remain real text." in body_xhtml
+    assert "<img " not in body_xhtml
+    assert len(packaged_images) == 1
 
 
 @pytest.mark.integration
@@ -103,7 +130,7 @@ def test_qa_is_machine_readable_json(embedded_pdf: Path, tmp_path: Path) -> None
         config=ConversionConfig(disable_ocr=True, image_dpi=96),
     )
     loaded = json.loads(result.qa_report_path.read_text(encoding="utf-8"))
-    assert loaded["schema_version"] == "1.1"
+    assert loaded["schema_version"] == "1.2"
     assert loaded["summary"]["epub_contract"]["valid"] is True
     assert loaded["pages"][0]["image_sha256"]
 
@@ -143,40 +170,26 @@ def test_disabled_ocr_image_only_page_remains_a_valid_flagged_epub(
     assert "ocr_disabled_for_unacceptable_text" in page["anomalies"]
     contract = check_epub(output)
     assert contract["valid"]
-    assert contract["warnings"]
+    assert page["retained_image_roles"] == ["cover"]
 
 
-def _style_map(value: str) -> dict[str, float]:
-    result: dict[str, float] = {}
-    for declaration in value.split(";"):
-        if not declaration or ":" not in declaration:
-            continue
-        name, raw = declaration.split(":", 1)
-        match = re.fullmatch(r"(-?[0-9.]+)px", raw)
-        if match:
-            result[name] = float(match.group(1))
-    return result
-
-
-def test_coordinate_layer_matches_embedded_pdf_points(embedded_pdf: Path, tmp_path: Path) -> None:
-    output = tmp_path / "coordinates.epub"
+def test_embedded_words_are_emitted_as_reflowable_characters(
+    embedded_pdf: Path, tmp_path: Path
+) -> None:
+    output = tmp_path / "reflowable.epub"
     convert_pdf(
         embedded_pdf,
         output,
         config=ConversionConfig(disable_ocr=True, image_dpi=144, image_format="png"),
     )
-    with pymupdf.open(embedded_pdf) as source:
-        source_word = next(word for word in source[0].get_text("words") if word[4] == "Embedded")
     with zipfile.ZipFile(output) as archive:
         root = ET.fromstring(archive.read("OEBPS/pages/page-000001.xhtml"))
-    spans = root.findall(".//{http://www.w3.org/1999/xhtml}span")
-    span = next(item for item in spans if (item.text or "") == "Embedded")
-    style = _style_map(span.attrib["style"])
-    scale = 144 / 72
-    assert style["left"] == pytest.approx(source_word[0] * scale, abs=0.05)
-    assert style["top"] == pytest.approx(source_word[1] * scale, abs=0.05)
-    assert style["width"] == pytest.approx((source_word[2] - source_word[0]) * scale, abs=0.05)
-    assert style["height"] == pytest.approx((source_word[3] - source_word[1]) * scale, abs=0.05)
+    paragraphs = root.findall(".//{http://www.w3.org/1999/xhtml}p")
+    assert ["".join(item.itertext()) for item in paragraphs] == [
+        "Embedded searchable text 2026",
+        "Second line for coordinates",
+    ]
+    assert all("style" not in item.attrib for item in paragraphs)
 
 
 def test_complex_page_renders_all_illustrations(complex_visual_pdf: Path, tmp_path: Path) -> None:
@@ -191,15 +204,26 @@ def test_complex_page_renders_all_illustrations(complex_visual_pdf: Path, tmp_pa
             image_source="auto",
         ),
     )
-    page = result.qa_report["pages"][0]
+    page = result.qa_report["pages"][1]
     assert page["image_strategy"] == "rendered"
+    assert page["retained_image_count"] == 2
+    assert page["retained_image_roles"] == ["illustration", "illustration"]
     with zipfile.ZipFile(output) as archive:
-        image_name = next(name for name in archive.namelist() if name.startswith("OEBPS/images/"))
-        with Image.open(io.BytesIO(archive.read(image_name))) as rendered:
-            first = cast(tuple[int, int, int], rendered.convert("RGB").getpixel((90, 100)))
-            second = cast(tuple[int, int, int], rendered.convert("RGB").getpixel((270, 300)))
-    assert first[0] > 180 and first[1] < 80 and first[2] < 80
-    assert second[2] > 180 and second[0] < 80 and second[1] < 100
+        image_names = sorted(name for name in archive.namelist() if "illustration-" in name)
+        colors = []
+        for image_name in image_names:
+            with Image.open(io.BytesIO(archive.read(image_name))) as rendered:
+                colors.append(
+                    cast(
+                        tuple[int, int, int],
+                        rendered.convert("RGB").getpixel(
+                            (rendered.width // 2, rendered.height // 2)
+                        ),
+                    )
+                )
+    assert len(colors) == 2
+    assert colors[0][0] > 180 and colors[0][1] < 80 and colors[0][2] < 80
+    assert colors[1][2] > 180 and colors[1][0] < 80 and colors[1][1] < 100
 
 
 def test_converter_output_is_reproducible(embedded_pdf: Path, tmp_path: Path) -> None:

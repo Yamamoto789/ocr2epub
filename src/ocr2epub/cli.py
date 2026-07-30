@@ -108,8 +108,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ocr2epub",
         description=(
-            "Convert PDF pages to an EPUB 3 fixed-layout publication with a searchable "
-            "coordinate text layer and real OCR fallback."
+            "Convert PDF pages to a reflowable EPUB 3 publication with real selectable "
+            "text, retained covers and illustrations, and local OCR fallback."
         ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -118,7 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    convert = subparsers.add_parser("convert", help="Convert a PDF to fixed-layout EPUB 3")
+    convert = subparsers.add_parser("convert", help="Convert a PDF to reflowable EPUB 3")
     convert.add_argument("input_pdf", type=Path)
     convert.add_argument("output_epub", type=Path)
     _add_conversion_options(convert)
@@ -130,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("--quality-threshold", type=float, default=0.72)
     inspect.add_argument("--sample-characters", type=int, default=120)
 
-    check = subparsers.add_parser("check", help="Run internal EPUB ZIP/package/FXL contracts")
+    check = subparsers.add_parser("check", help="Run internal EPUB ZIP/package/text contracts")
     check.add_argument("epub", type=Path)
     check.add_argument("--output", type=Path, help="Write JSON to a file instead of stdout")
 

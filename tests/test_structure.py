@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from ocr2epub.models import PageText, WordBox
+from ocr2epub.models import Bookmark, PageText, WordBox
 from ocr2epub.structure import (
     PageStructureInput,
     detect_toc_candidates,
+    normalize_bookmarks,
+    normalize_publication_text,
     remove_running_text,
 )
 
@@ -129,6 +131,58 @@ def test_running_text_is_conservative_for_body_and_low_frequency_margin_text() -
     assert result.signatures == ()
     assert result.removed_counts == (0, 0, 0, 0)
     assert all(len(page.words) == 2 for page in result.pages)
+
+
+def test_short_numbered_footer_is_removed_without_a_global_frequency_match() -> None:
+    pages = [
+        _page(
+            page_number,
+            (
+                _word(
+                    "Body",
+                    x0=80,
+                    y0=200,
+                    x1=130,
+                    y1=215,
+                    line=0,
+                    order=0,
+                ),
+                _word(
+                    f"Essay {page_number}",
+                    x0=230,
+                    y0=770,
+                    x1=370,
+                    y1=785,
+                    line=1,
+                    order=1,
+                ),
+            ),
+        )
+        for page_number in range(1, 4)
+    ]
+    result = remove_running_text(
+        pages,
+        header_ratio=0.08,
+        footer_ratio=0.08,
+        minimum_pages=10,
+        minimum_fraction=1.0,
+    )
+    assert all([word.text for word in page.words] == ["Body"] for page in result.pages)
+    assert result.removed_counts == (1, 1, 1)
+
+
+def test_traditional_navigation_normalization_omits_printed_contents() -> None:
+    bookmarks = [
+        Bookmark(level=1, title="第一册目录", page_number=9),
+        Bookmark(level=1, title="第一编 革命与内战", page_number=11),
+        Bookmark(level=2, title="创建现代国家", page_number=31),
+    ]
+    normalized = normalize_bookmarks(bookmarks, language="zh-Hant")
+    assert [(item.title, item.page_number) for item in normalized] == [
+        ("第一編 革命與內戰", 11),
+        ("創建現代國家", 31),
+    ]
+    assert normalize_publication_text("历史笔记(高华)", language="zh-Hant") == "歷史筆記(高華)"
 
 
 def test_auto_toc_detects_chapter_heading_and_ignores_ordinary_text() -> None:

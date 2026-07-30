@@ -47,7 +47,7 @@ def _build_epub(root: Path, output: Path) -> None:
             page_number=number,
             width_points=100,
             height_points=150,
-            image=image,
+            images=(image,),
             page_text=text,
         )
     builder.finalize(
@@ -68,13 +68,19 @@ def test_generated_epub_contract_and_determinism(tmp_path: Path) -> None:
     report = check_epub(first)
     assert report["valid"], report
     assert report["stats"]["page_documents"] == 2
-    assert report["stats"]["coordinate_spans"] == 2
+    assert report["stats"]["text_characters"] == 10
     with zipfile.ZipFile(first) as archive:
         info = archive.infolist()[0]
         assert info.filename == "mimetype"
         assert info.compress_type == zipfile.ZIP_STORED
         nav = ET.fromstring(archive.read("OEBPS/nav.xhtml"))
         assert nav.findall(".//{http://www.w3.org/1999/xhtml}ol")
+        links = nav.findall(
+            ".//{http://www.w3.org/1999/xhtml}nav[@id='toc']//{http://www.w3.org/1999/xhtml}a"
+        )
+        assert all("#content-" in (link.get("href") or "") for link in links)
+        first_page = archive.read("OEBPS/pages/page-000001.xhtml").decode("utf-8")
+        assert 'id="content-000001-001"' in first_page
 
 
 def test_contract_rejects_path_traversal_and_wrong_mimetype(tmp_path: Path) -> None:
@@ -103,8 +109,8 @@ def test_contract_rejects_duplicate_xml_ids_and_invalid_image(tmp_path: Path) ->
     with zipfile.ZipFile(source) as archive:
         page = archive.read("OEBPS/pages/page-000001.xhtml")
     page = page.replace(
-        b'<div class="text-layer"',
-        b'<div id="page-000001" class="text-layer"',
+        b'<div class="text-content"',
+        b'<div id="section-000001" class="text-content"',
     )
     _rewrite_member(source, duplicate, "OEBPS/pages/page-000001.xhtml", page)
     _rewrite_member(source, broken_image, "OEBPS/images/page-000001.png", b"not an image")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import math
+import os
 import shutil
 import subprocess
 from collections import defaultdict
@@ -22,7 +23,8 @@ class TesseractBackend(OCRBackend):
         self.languages = languages
         self.psm = psm
         self.timeout_seconds = timeout_seconds
-        self.binary = shutil.which("tesseract")
+        self.binary = _find_tesseract()
+        self.tessdata_directory = _find_project_tessdata()
         self._version: str | None = None
         self._language_cache: set[str] | None = None
         self._last_diagnostics: dict[str, Any] = {}
@@ -57,7 +59,7 @@ class TesseractBackend(OCRBackend):
             return self._language_cache
         binary = self._require_binary()
         result = subprocess.run(
-            [binary, "--list-langs"],
+            [binary, *self._tessdata_arguments(), "--list-langs"],
             check=False,
             capture_output=True,
             text=True,
@@ -97,6 +99,9 @@ class TesseractBackend(OCRBackend):
             "version": version,
             "requested_languages": sorted(requested),
             "available_language_count": len(available),
+            "tessdata_directory": (
+                str(self.tessdata_directory) if self.tessdata_directory is not None else "system"
+            ),
         }
 
     def recognize(
@@ -153,6 +158,7 @@ class TesseractBackend(OCRBackend):
             binary,
             str(image_path),
             "stdout",
+            *self._tessdata_arguments(),
             "-l",
             self.languages,
             "--psm",
@@ -197,6 +203,34 @@ class TesseractBackend(OCRBackend):
             )
         return self.binary
 
+    def _tessdata_arguments(self) -> list[str]:
+        if self.tessdata_directory is None:
+            return []
+        return ["--tessdata-dir", str(self.tessdata_directory)]
+
+
+def _find_tesseract() -> str | None:
+    discovered = shutil.which("tesseract")
+    if discovered:
+        return discovered
+    if os.name != "nt":
+        return None
+    for candidate in (
+        Path("C:/Program Files/Tesseract-OCR/tesseract.exe"),
+        Path("C:/Program Files (x86)/Tesseract-OCR/tesseract.exe"),
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _find_project_tessdata() -> Path | None:
+    candidate = Path(__file__).resolve().parents[3] / "resource" / "tessdata_best"
+    required = ("chi_tra.traineddata", "chi_sim.traineddata", "eng.traineddata")
+    if candidate.is_dir() and all((candidate / name).is_file() for name in required):
+        return candidate
+    return None
+
 
 def parse_tesseract_tsv(
     payload: str,
@@ -216,7 +250,15 @@ def parse_tesseract_tsv(
         raise OCRExecutionError("PDF page has invalid dimensions")
     scale_x = page_width / image_width
     scale_y = page_height / image_height
-    reader = csv.DictReader(io.StringIO(payload), delimiter="\t")
+    # Tesseract's TSV output is not CSV-quoted. A recognized literal `"` is a
+    # complete text field, not the start of a quoted multi-line value. Leaving
+    # csv's default quote handling enabled can therefore swallow subsequent TSV
+    # rows and leak their coordinates into the recognized text.
+    reader = csv.DictReader(
+        io.StringIO(payload),
+        delimiter="\t",
+        quoting=csv.QUOTE_NONE,
+    )
     required = {"level", "left", "top", "width", "height", "conf", "text"}
     if reader.fieldnames is None or not required.issubset(reader.fieldnames):
         raise OCRExecutionError("Tesseract TSV output is missing required columns")
@@ -259,7 +301,10 @@ def parse_tesseract_tsv(
                 x1=x1,
                 y1=y1,
                 confidence=confidence,
-                block=block,
+                # Tesseract line numbers restart inside each paragraph. Preserve the
+                # paragraph identity in the block key so later running-text filtering and
+                # XHTML reconstruction cannot merge unrelated lines that share a line number.
+                block=block * 10_000 + paragraph,
                 line=line,
                 order=word_number,
             )

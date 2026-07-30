@@ -30,6 +30,8 @@ from .structure import (
     PageStructureInput,
     RunningTextResult,
     detect_toc_candidates,
+    normalize_bookmarks,
+    normalize_publication_text,
     remove_running_text,
 )
 from .util import (
@@ -59,7 +61,7 @@ class _PendingPage:
     page_number: int
     width: float
     height: float
-    image: PageImageAsset
+    images: tuple[PageImageAsset, ...]
     text: PageText
     report: PageReport
 
@@ -106,8 +108,16 @@ def convert_pdf(
             with PDFSource(input_pdf) as source:
                 selected_pages = parse_page_expression(config.page_expression, source.page_count)
                 metadata = source.metadata
-                title = config.title or metadata.get("title") or input_pdf.stem
-                author = config.author or metadata.get("author") or None
+                title = normalize_publication_text(
+                    config.title or metadata.get("title") or input_pdf.stem,
+                    language=config.language,
+                )
+                raw_author = config.author or metadata.get("author") or None
+                author = (
+                    normalize_publication_text(raw_author, language=config.language)
+                    if raw_author
+                    else None
+                )
                 modified = source_modified_time(metadata.get("modDate"))
                 identifier = _publication_identifier(
                     input_sha256=input_sha256,
@@ -228,12 +238,16 @@ def convert_pdf(
                         if choice_reason is not None:
                             fallback_reason = choice_reason
 
-                    image = source.create_page_image(
+                    images = source.create_retained_images(
                         page_number,
                         builder.images_directory,
                         config,
+                        page_text=selected_text,
+                        visually_blank=bool(blank is not None and blank.visually_blank),
                     )
-                    debug.record_rendered(page_number, image)
+                    for image in images:
+                        debug.record_rendered(page_number, image)
+                    primary_image = images[0] if images else None
                     anomalies = list(selected_quality.anomalies)
                     if blank is not None and blank.visually_blank:
                         anomalies.append("visual_blank")
@@ -275,12 +289,22 @@ def convert_pdf(
                         fallback_reason=fallback_reason,
                         visual_blank=blank.visually_blank if blank is not None else None,
                         blank_metrics=blank.to_dict() if blank is not None else {},
-                        image_strategy=image.strategy,
-                        image_media_type=image.media_type,
-                        image_pixel_width=image.pixel_width,
-                        image_pixel_height=image.pixel_height,
-                        image_bytes=image.path.stat().st_size,
-                        image_sha256=image.sha256,
+                        image_strategy=(
+                            primary_image.strategy if primary_image is not None else "none"
+                        ),
+                        image_media_type=(
+                            primary_image.media_type if primary_image is not None else ""
+                        ),
+                        image_pixel_width=(
+                            primary_image.pixel_width if primary_image is not None else 0
+                        ),
+                        image_pixel_height=(
+                            primary_image.pixel_height if primary_image is not None else 0
+                        ),
+                        image_bytes=sum(image.path.stat().st_size for image in images),
+                        image_sha256=(primary_image.sha256 if primary_image is not None else ""),
+                        retained_image_count=len(images),
+                        retained_image_roles=[image.role for image in images],
                         text_sha256=sha256_text(selected_text.text),
                         sample=compact_sample(selected_text.text),
                         ocr_psm_attempts=[
@@ -301,7 +325,7 @@ def convert_pdf(
                             page_number=page_number,
                             width=width,
                             height=height,
-                            image=image,
+                            images=images,
                             text=selected_text,
                             report=report,
                         )
@@ -314,7 +338,10 @@ def convert_pdf(
                                 "page_number": page_number,
                                 "source": selected_text.source,
                                 "quality": selected_quality.score,
-                                "image_strategy": image.strategy,
+                                "image_strategy": (
+                                    primary_image.strategy if primary_image is not None else "none"
+                                ),
+                                "retained_images": len(images),
                                 "attempted_ocr": attempted_ocr,
                             }
                         )
@@ -371,7 +398,7 @@ def convert_pdf(
                         page_number=item.page_number,
                         width_points=item.width,
                         height_points=item.height,
-                        image=item.image,
+                        images=item.images,
                         page_text=filtered,
                     )
                     filtered_structure_inputs.append(
@@ -383,7 +410,11 @@ def convert_pdf(
                         )
                     )
 
-                pdf_bookmarks = source.bookmarks()
+                raw_pdf_bookmarks = source.bookmarks()
+                pdf_bookmarks = normalize_bookmarks(
+                    raw_pdf_bookmarks,
+                    language=config.language,
+                )
                 selected_page_set = set(selected_pages)
                 selected_pdf_bookmarks = [
                     bookmark
@@ -406,6 +437,11 @@ def convert_pdf(
                         filtered_structure_inputs,
                         confidence_threshold=config.toc_confidence_threshold,
                     )
+                    chosen_bookmarks = normalize_bookmarks(
+                        chosen_bookmarks,
+                        language=config.language,
+                        omit_printed_contents=False,
+                    )
                     generated_candidates = [candidate.to_dict() for candidate in candidates]
                     toc_source = (
                         "auto_headings" if chosen_bookmarks else "publication_title_fallback"
@@ -424,7 +460,16 @@ def convert_pdf(
                     "toc": {
                         "mode": config.toc_mode,
                         "source": toc_source,
-                        "pdf_bookmark_count": len(pdf_bookmarks),
+                        "pdf_bookmark_count": len(raw_pdf_bookmarks),
+                        "omitted_printed_contents_entries": (
+                            len(raw_pdf_bookmarks) - len(pdf_bookmarks)
+                        ),
+                        "title_normalization": (
+                            "opencc_s2t"
+                            if config.language.lower().startswith("zh-hant")
+                            or config.language.lower() in {"zh-hk", "zh-tw"}
+                            else "none"
+                        ),
                         "entry_count": len(chosen_bookmarks),
                         "generated_candidates": generated_candidates,
                     },
@@ -526,11 +571,14 @@ def _build_qa_report(
     debug_summary: dict[str, Any],
 ) -> QAReport:
     source_counts: dict[str, int] = {"embedded": 0, "ocr": 0, "none": 0}
-    image_counts: dict[str, int] = {"embedded": 0, "rendered": 0}
+    image_counts: dict[str, int] = {"embedded": 0, "rendered": 0, "none": 0}
+    image_role_counts: dict[str, int] = {"cover": 0, "illustration": 0, "fallback": 0}
     anomaly_counts: dict[str, int] = {}
     for report in reports:
         source_counts[report.selected_source] += 1
         image_counts[report.image_strategy] += 1
+        for role in report.retained_image_roles:
+            image_role_counts[role] = image_role_counts.get(role, 0) + 1
         for anomaly in report.anomalies:
             anomaly_counts[anomaly] = anomaly_counts.get(anomaly, 0) + 1
     scores = [report.selected_score for report in reports]
@@ -553,6 +601,8 @@ def _build_qa_report(
         "selected_pages": len(selected_pages),
         "text_source_pages": source_counts,
         "image_strategy_pages": image_counts,
+        "retained_images": sum(report.retained_image_count for report in reports),
+        "retained_image_roles": image_role_counts,
         "ocr_attempted_pages": sum(report.attempted_ocr for report in reports),
         "ocr_sparse_text_retry_pages": sum(len(report.ocr_psm_attempts) > 1 for report in reports),
         "ocr_sparse_text_retry_recovered_pages": sum(
@@ -566,13 +616,13 @@ def _build_qa_report(
         "mean_ocr_confidence": round(fmean(confidences), 4) if confidences else None,
         "epub_contract": contract,
         "streaming_model": (
-            "one PDF page and one full-resolution raster retained in memory at a time; "
-            "lightweight selected word boxes are retained for cross-page structure analysis"
+            "one PDF page is processed at a time; body pages are stored as reflowable text, "
+            "and only covers, independent illustrations, or necessary fallbacks are rasterized"
         ),
         "atomic_commit": "EPUB and QA staged, validated, fsynced, and rollback-protected",
     }
     return QAReport(
-        schema_version="1.1",
+        schema_version="1.2",
         generator=generator,
         input={
             "path": str(input_pdf),
@@ -603,6 +653,7 @@ def _publication_identifier(
     selected_pages: tuple[int, ...],
 ) -> uuid.UUID:
     reproducible = {
+        "publication_model": "reflowable-text-v1",
         "input_sha256": input_sha256,
         "title": title,
         "author": author,
