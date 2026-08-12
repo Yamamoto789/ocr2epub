@@ -125,6 +125,8 @@ class PageReport:
     ocr_psm_attempts: list[int] = field(default_factory=list)
     ocr_selected_psm: int | None = None
     ocr_sparse_text_retry_recovered_words: bool = False
+    layout_regions: list[dict[str, Any]] = field(default_factory=list)
+    layout_diagnostics: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

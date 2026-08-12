@@ -92,6 +92,131 @@ ocr2epub convert input.pdf output.epub --config examples/config.toml
 
 Command-line values override the TOML file.
 
+## LLM vision OCR backend
+
+For scanned books where Tesseract quality is insufficient, switch the OCR backend to
+`llm-vision`, which drives any LLM vision endpoint through a pluggable, auto-selected
+provider. The page image is base64-encoded and sent to the model; the returned text is
+parsed into synthetic word boxes so the downstream reflowable pipeline still works.
+
+Two transports are built in and auto-selected from the endpoint/model:
+
+- `openai` — any OpenAI-compatible chat completions endpoint: local vLLM serving
+  DeepSeek-OCR-2, Ollama serving Qwen2.5-VL, or cloud Novita DeepSeek OCR, OpenAI
+  GPT-4o/mini, Google Gemini OpenAI-compat, OpenRouter.
+- `anthropic` — Claude Messages API (`api.anthropic.com`), best for complex layouts.
+
+The model is auto-selected when omitted (e.g. `api.anthropic.com` → `claude-sonnet-4-5`,
+`api.novita.ai` → `deepseek/deepseek-ocr-2`). Override with `--ocr-llm-model` anytime,
+and force a transport with `--ocr-llm-provider openai|anthropic` (default `auto`).
+
+Local DeepSeek-OCR-2 via vLLM (privacy-preserving, no API key, best reading order):
+
+```bash
+ocr2epub convert input.pdf output.epub \
+  --ocr-backend llm-vision \
+  --ocr-llm-endpoint http://127.0.0.1:8000/v1/chat/completions \
+  --ocr-llm-model deepseek-ai/DeepSeek-OCR-2 \
+  --language zh-Hant
+```
+
+Cloud DeepSeek-OCR 2 via Novita (~$0.05 per 1000 pages). Set the API key in the named
+environment variable and allow-list the HTTPS host:
+
+```bash
+export NOVITA_API_KEY=sk-...
+ocr2epub convert input.pdf output.epub \
+  --ocr-backend llm-vision \
+  --ocr-llm-endpoint https://api.novita.ai/v3/openai/chat/completions \
+  --ocr-llm-api-key-env NOVITA_API_KEY \
+  --ocr-llm-allowed-hosts api.novita.ai \
+  --language zh-Hant
+```
+
+Anthropic Claude (auto-detected from the host; model defaults to claude-sonnet-4-5):
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...
+ocr2epub convert input.pdf output.epub \
+  --ocr-backend llm-vision \
+  --ocr-llm-endpoint https://api.anthropic.com/v1/messages \
+  --ocr-llm-api-key-env ANTHROPIC_API_KEY \
+  --ocr-llm-allowed-hosts api.anthropic.com \
+  --language zh-Hant
+```
+
+Verify the backend before a long conversion:
+
+```bash
+ocr2epub doctor --ocr-backend llm-vision \
+  --ocr-llm-endpoint http://127.0.0.1:8000/v1/chat/completions \
+  --ocr-llm-model deepseek-ai/DeepSeek-OCR-2
+```
+
+Plugging in your own API: subclass `ocr2epub.ocr.llm.LLMOCRProvider` (implement
+`transcribe`), then `register_provider("your-name", YourProvider)` and select it with
+`--ocr-llm-provider your-name`. Notes: remote endpoints must use HTTPS and an explicit
+host allow-list; localhost may use HTTP without an API key. Large page images are
+downscaled to `--ocr-llm-max-image-edge` (default 1568px) before upload. Because LLM OCR
+returns text without per-word coordinates, margin-line removal by position and
+illustration cropping become heuristic on this backend; prefer PDF bookmarks for
+navigation. `openai-vision` remains as a backward-compat alias that forces the
+OpenAI-compatible transport.
+
+## Layout detection (hybrid OCR)
+
+For scanned books with tables and figures, enable CPU layout detection to find those
+regions cheaply before OCR, then route them precisely:
+
+- **figure** regions are cropped as precise illustrations (replacing the legacy
+  heuristic illustration detection);
+- **table** regions are sent to the LLM OCR backend with a table prompt; the Markdown
+  reply is parsed into a structured XHTML `<table>` (searchable, copyable, reflowable).
+  Pass `--layout-retain-tables` to also keep the table image alongside the structured
+  table (default: the structured table replaces the image);
+- overlapping regions (e.g. a large figure containing a small table) are merged so
+  nothing is duplicated.
+
+Layout detection runs on CPU via PicoDet (PaddleOCR PP-Structure), ~17 ms/page — no GPU
+needed. Install the optional extra first:
+
+```powershell
+python -m pip install '.[layout]'
+```
+
+Then combine it with an LLM OCR backend (tables → LLM, figures → precise crops, text →
+existing pipeline):
+
+```bash
+ocr2epub convert input.pdf output.epub \
+  --ocr-backend llm-vision \
+  --ocr-llm-endpoint https://api.novita.ai/v3/openai/chat/completions \
+  --ocr-llm-api-key-env NOVITA_API_KEY --ocr-llm-allowed-hosts api.novita.ai \
+  --layout-backend paddle --layout-model PicoDet-S_layout_3cls \
+  --language zh-Hant
+```
+
+`--layout-backend none` (default) keeps the legacy heuristic illustration path. Verify
+the layout backend with `ocr2epub doctor --layout-backend paddle`. Note: PaddlePaddle
+3.3.0 has a CPU oneDNN regression; the `[layout]` extra pins `paddlepaddle==3.2.2` to
+avoid it.
+
+**23-class models:** `--layout-model PP-DocLayout-S` (or `-L`) detects 23 layout
+categories (titles, formulas, headers, footers, captions, …) instead of 3.
+Figures still become illustrations and tables still become structured XHTML
+tables; header/footer regions are removed precisely (replacing the heuristic
+repetition pass) and title regions are recorded in QA for future TOC use. Body
+text, formulas, and captions flow through the existing text pipeline.
+
+**Concurrency:** table extraction sends each table region to the LLM in parallel
+up to `--ocr-llm-max-concurrency` (default 4) concurrent requests, so a page
+with many tables finishes in one round-trip instead of serially.
+
+**Streamlit UI:** the local app exposes the same options under "LLM 與版面偵測（選用）"
+— enable LLM OCR (endpoint/model/API-key host/concurrency) and/or CPU layout
+detection (model/threshold/retain-tables), with a cloud-upload warning when LLM
+OCR is on. The UI keeps LLM *review* off; only the LLM *OCR backend* is opt-in.
+
 ## Local UI
 
 Install the optional UI dependency and start the local-only Streamlit app:
@@ -248,6 +373,12 @@ epubcheck output.epub
 ## Known limits
 
 - Tesseract is the only implemented OCR backend, although the backend interface is pluggable.
+- A second `llm-vision` OCR backend drives any LLM vision endpoint through a pluggable,
+  auto-selected provider: OpenAI-compatible (DeepSeek-OCR via Novita or local vLLM,
+  OpenAI, Gemini-compat, OpenRouter) or Anthropic Claude. It returns text without
+  per-word coordinates, so coordinate-precise features (margin-line removal by position,
+  illustration cropping) become heuristic on this backend; reading order and paragraph
+  reconstruction remain correct.
 - Password-protected PDFs are rejected.
 - Paragraph reconstruction is heuristic because PDF and OCR word boxes do not encode complete ebook
   semantics.

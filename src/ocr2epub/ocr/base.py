@@ -42,13 +42,46 @@ def create_ocr_backend(
     languages: str,
     psm: int,
     timeout_seconds: int = 180,
+    llm_endpoint: str | None = None,
+    llm_model: str | None = None,
+    llm_provider: str = "auto",
+    llm_api_key_env: str = "OPENAI_API_KEY",
+    llm_allowed_hosts: str = "",
+    llm_prompt: str | None = None,
+    llm_detail: str = "high",
+    llm_max_output_tokens: int = 4096,
+    llm_timeout_seconds: int = 120,
+    llm_confidence: float | None = None,
+    llm_max_image_edge: int = 1568,
 ) -> OCRBackend:
-    if name != "tesseract":
-        raise ConfigurationError(f"unsupported OCR backend: {name}")
-    from .tesseract import TesseractBackend
+    if name == "tesseract":
+        from .tesseract import TesseractBackend
 
-    return TesseractBackend(
-        languages=languages,
-        psm=psm,
-        timeout_seconds=timeout_seconds,
-    )
+        return TesseractBackend(
+            languages=languages,
+            psm=psm,
+            timeout_seconds=timeout_seconds,
+        )
+    if name in {"llm-vision", "openai-vision"}:
+        from .llm_vision import LLMVisionOCRBackend
+
+        if not (llm_endpoint or "").strip():
+            raise ConfigurationError("ocr_llm_endpoint is required for the llm-vision OCR backend")
+        assert llm_endpoint is not None
+        # ``openai-vision`` is a backward-compat alias that forces the OpenAI-compatible
+        # transport; ``llm-vision`` auto-selects (OpenAI-compatible vs Anthropic Claude).
+        provider = "openai" if name == "openai-vision" else llm_provider
+        return LLMVisionOCRBackend(
+            endpoint=llm_endpoint,
+            model=llm_model,
+            provider=provider,
+            api_key_env=llm_api_key_env,
+            allowed_hosts=llm_allowed_hosts,
+            prompt=llm_prompt,
+            detail=llm_detail,
+            max_output_tokens=llm_max_output_tokens,
+            timeout_seconds=llm_timeout_seconds,
+            confidence=llm_confidence,
+            max_image_edge=llm_max_image_edge,
+        )
+    raise ConfigurationError(f"unsupported OCR backend: {name}")

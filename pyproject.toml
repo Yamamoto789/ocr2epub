@@ -34,6 +34,11 @@ ui = [
   "numpy>=1.26,<2",
   "streamlit>=1.57,<2",
 ]
+layout = [
+  "paddleocr>=3.0,<4",
+  "paddlepaddle==3.2.2",
+  "Pillow>=10,<13",
+]
 dev = [
   "black>=25.1,<27",
   "mypy>=1.11,<2",
@@ -86,7 +91,7 @@ untyped_calls_exclude = ["pymupdf"]
 exclude = ["^build/"]
 
 [[tool.mypy.overrides]]
-module = ["opencc", "pymupdf", "PIL", "PIL.*"]
+module = ["opencc", "pymupdf", "PIL", "PIL.*", "paddleocr", "paddle", "paddle.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

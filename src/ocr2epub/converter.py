@@ -7,7 +7,7 @@ import tempfile
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import fmean
 from typing import Any
@@ -19,11 +19,14 @@ from . import __version__
 from .checks import assert_epub_contract
 from .config import ConversionConfig
 from .debug import DebugRecorder
-from .epub import EpubBuilder
-from .errors import ConfigurationError, LLMReviewError
+from .epub import EpubBuilder, EpubTableEntry
+from .errors import ConfigurationError, LLMReviewError, Ocr2EpubError
+from .layout import LayoutDetector, LayoutRegion, create_layout_detector
+from .layout.labels import RUNNING_LABELS
 from .llm import review_flagged_pages
-from .models import PageImageAsset, PageReport, PageText, QAReport, QualityAssessment
+from .models import PageImageAsset, PageReport, PageText, QAReport, QualityAssessment, WordBox
 from .ocr import OCRBackend, create_ocr_backend
+from .ocr.llm_vision import TABLE_PROMPT, LLMVisionOCRBackend
 from .pdf import PDFSource
 from .quality import assess_text, choose_text
 from .structure import (
@@ -34,6 +37,7 @@ from .structure import (
     normalize_publication_text,
     remove_running_text,
 )
+from .tables import parse_markdown_table, to_epub_table
 from .util import (
     compact_sample,
     fsync_directory,
@@ -64,6 +68,147 @@ class _PendingPage:
     images: tuple[PageImageAsset, ...]
     text: PageText
     report: PageReport
+    tables: tuple[EpubTableEntry, ...] = ()
+
+
+def _remove_running_region_words(
+    selected_text: PageText,
+    *,
+    regions: tuple[LayoutRegion, ...],
+) -> tuple[PageText, int]:
+    """Precisely drop words whose boxes fall inside layout-detected header/footer
+    regions. Returns the filtered page text and the number of removed words.
+
+    Unlike the heuristic running-text pass, this is exact when a 23-class layout
+    model labels header/footer boxes, so repeated margin text is removed even on
+    pages where the heuristic signature would not yet have enough occurrences.
+    """
+
+    running = [r for r in regions if r.label in RUNNING_LABELS and r.area > 0]
+    if not running or not selected_text.words:
+        return selected_text, 0
+    removed_orders: set[int] = set()
+    for word in selected_text.words:
+        if not word.text.strip():
+            continue
+        center_x = (word.x0 + word.x1) / 2.0
+        center_y = (word.y0 + word.y1) / 2.0
+        for region in running:
+            if region.x0 <= center_x <= region.x1 and region.y0 <= center_y <= region.y1:
+                removed_orders.add(word.order)
+                break
+    if not removed_orders:
+        return selected_text, 0
+    kept = tuple(w for w in selected_text.words if w.order not in removed_orders)
+    return (
+        PageText(
+            text=_words_to_text(kept),
+            words=kept,
+            source=selected_text.source,
+            mean_confidence=selected_text.mean_confidence,
+        ),
+        len(selected_text.words) - len(kept),
+    )
+
+
+def _words_to_text(words: tuple[WordBox, ...]) -> str:
+    from collections import defaultdict
+
+    grouped: dict[tuple[int, int], list[WordBox]] = defaultdict(list)
+    for word in words:
+        if word.text.strip():
+            grouped[(word.block, word.line)].append(word)
+    return "\n".join(
+        " ".join(
+            w.text.strip()
+            for w in sorted(items, key=lambda item: (item.order, item.x0, item.y0))
+            if w.text.strip()
+        )
+        for _, items in sorted(grouped.items())
+    )
+
+
+def _extract_tables_with_llm(
+    *,
+    regions: tuple[LayoutRegion, ...],
+    source: PDFSource,
+    page_number: int,
+    backend: LLMVisionOCRBackend,
+    config: ConversionConfig,
+    workspace: Path,
+) -> tuple[EpubTableEntry, ...]:
+    """Hybrid routing: send each table region to the LLM OCR backend with a table
+    prompt and return structured XHTML table entries.
+
+    Figure regions are NOT handled here; they are retained as illustration crops by
+    ``create_retained_images``. Only ``table`` regions are sent to the LLM, and only
+    when an LLM OCR backend is configured. The model's Markdown reply is parsed into
+    header + rows; tables that fail to parse or transcribe are silently skipped (the
+    table is still retained as an illustration when ``layout_retain_tables`` is set).
+    """
+
+    table_regions = [r for r in regions if r.label == "table" and r.area > 0]
+    if not table_regions:
+        return ()
+    table_directory = workspace / "tables"
+    table_directory.mkdir(parents=True, exist_ok=True)
+    concurrency = max(1, min(config.ocr_llm_max_concurrency, len(table_regions)))
+
+    # Phase 1 (serial): render each table crop with PyMuPDF. MuPDF is not safe to
+    # drive from multiple threads on the same page, so cropping is done sequentially
+    # here and only the LLM HTTP calls are parallelized below.
+    crops: list[tuple[int, Path, LayoutRegion]] = []
+    for index, region in enumerate(table_regions, start=1):
+        crop_path = table_directory / f"table-{page_number:06d}-{index:02d}.png"
+        try:
+            source.render_region_image(
+                page_number,
+                (region.x0, region.y0, region.x1, region.y1),
+                crop_path,
+                dpi=config.ocr_dpi,
+            )
+        except Ocr2EpubError:
+            continue
+        crops.append((index, crop_path, region))
+
+    def _transcribe_one(item: tuple[int, Path, LayoutRegion]) -> tuple[int, str] | None:
+        index, crop_path, _region = item
+        try:
+            text = backend.transcribe_text(crop_path, prompt=TABLE_PROMPT)
+        except Ocr2EpubError:
+            return None
+        finally:
+            crop_path.unlink(missing_ok=True)
+        return index, text
+
+    raw_replies: dict[int, str] = {}
+    if concurrency == 1:
+        for item in crops:
+            result = _transcribe_one(item)
+            if result is not None:
+                raw_replies[result[0]] = result[1]
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            futures = {pool.submit(_transcribe_one, item): item for item in crops}
+            for future in futures:
+                result = future.result()
+                if result is not None:
+                    raw_replies[result[0]] = result[1]
+
+    entries: list[EpubTableEntry] = []
+    for index in sorted(raw_replies):
+        parsed = parse_markdown_table(raw_replies[index])
+        if parsed is None or not parsed.rows:
+            continue
+        entries.append(
+            to_epub_table(
+                parsed,
+                table_id=f"table-{page_number:06d}-{len(entries) + 1:02d}",
+            )
+        )
+    return tuple(entries)
 
 
 def convert_pdf(
@@ -142,6 +287,44 @@ def convert_pdf(
                 backend_info: dict[str, Any] | None = None
                 ocr_directory = workspace / "ocr"
                 ocr_directory.mkdir(parents=True, exist_ok=True)
+                layout_detector: LayoutDetector | None = create_layout_detector(
+                    config.layout_backend,
+                    model=config.layout_model,
+                    threshold=config.layout_threshold,
+                    cpu_threads=config.layout_cpu_threads,
+                    enable_mkldnn=config.layout_enable_mkldnn,
+                    ignore_seal=config.layout_ignore_seal,
+                )
+                layout_info: dict[str, Any] | None = None
+                if layout_detector is not None:
+                    layout_info = layout_detector.check()
+                layout_directory = workspace / "layout"
+                if layout_detector is not None:
+                    layout_directory.mkdir(parents=True, exist_ok=True)
+                # Eagerly create the LLM OCR backend when layout detection is enabled so
+                # table regions can be routed to it even on pages whose main text needed
+                # no OCR fallback. Tesseract stays lazy (created on first OCR need).
+                if layout_detector is not None and config.ocr_backend in {
+                    "llm-vision",
+                    "openai-vision",
+                }:
+                    backend = create_ocr_backend(
+                        config.ocr_backend,
+                        languages=config.ocr_languages,
+                        psm=config.tesseract_psm,
+                        llm_endpoint=config.ocr_llm_endpoint,
+                        llm_model=config.ocr_llm_model,
+                        llm_provider=config.ocr_llm_provider,
+                        llm_api_key_env=config.ocr_llm_api_key_env,
+                        llm_allowed_hosts=config.ocr_llm_allowed_hosts,
+                        llm_prompt=config.ocr_llm_prompt,
+                        llm_detail=config.ocr_llm_detail,
+                        llm_max_output_tokens=config.ocr_llm_max_output_tokens,
+                        llm_timeout_seconds=config.ocr_llm_timeout_seconds,
+                        llm_confidence=config.ocr_llm_confidence,
+                        llm_max_image_edge=config.ocr_llm_max_image_edge,
+                    )
+                    backend_info = backend.check()
 
                 for ordinal, page_number in enumerate(selected_pages, start=1):
                     width, height = source.geometry(page_number)
@@ -186,6 +369,17 @@ def convert_pdf(
                                     config.ocr_backend,
                                     languages=config.ocr_languages,
                                     psm=config.tesseract_psm,
+                                    llm_endpoint=config.ocr_llm_endpoint,
+                                    llm_model=config.ocr_llm_model,
+                                    llm_provider=config.ocr_llm_provider,
+                                    llm_api_key_env=config.ocr_llm_api_key_env,
+                                    llm_allowed_hosts=config.ocr_llm_allowed_hosts,
+                                    llm_prompt=config.ocr_llm_prompt,
+                                    llm_detail=config.ocr_llm_detail,
+                                    llm_max_output_tokens=config.ocr_llm_max_output_tokens,
+                                    llm_timeout_seconds=config.ocr_llm_timeout_seconds,
+                                    llm_confidence=config.ocr_llm_confidence,
+                                    llm_max_image_edge=config.ocr_llm_max_image_edge,
                                 )
                                 backend_info = backend.check()
                             attempted_ocr = True
@@ -238,12 +432,71 @@ def convert_pdf(
                         if choice_reason is not None:
                             fallback_reason = choice_reason
 
+                    layout_regions: tuple[LayoutRegion, ...] = ()
+                    layout_diagnostics: dict[str, Any] = {}
+                    # Run layout detection on every non-blank page. ``blank`` is only probed
+                    # when OCR may be needed; a page with good embedded text has blank=None
+                    # but is not visually blank, so it should still be layout-analyzed.
+                    page_is_blank = blank is not None and blank.visually_blank
+                    if layout_detector is not None and not page_is_blank:
+                        layout_image = layout_directory / f"page-{page_number:06d}.png"
+                        source.render_ocr_image(page_number, layout_image, dpi=config.layout_dpi)
+                        try:
+                            layout_regions = layout_detector.detect(
+                                layout_image, page_width=width, page_height=height
+                            )
+                            layout_diagnostics = layout_detector.last_diagnostics()
+                        finally:
+                            layout_image.unlink(missing_ok=True)
+
+                    # Precise running-text removal: when a 23-class layout model labels
+                    # header/footer regions, drop those words exactly (independent of the
+                    # heuristic repetition pass that runs later).
+                    if layout_regions:
+                        selected_text, removed_running = _remove_running_region_words(
+                            selected_text, regions=layout_regions
+                        )
+                        if removed_running:
+                            selected_quality = replace(
+                                selected_quality,
+                                metrics={
+                                    **selected_quality.metrics,
+                                    "layout_running_words_removed": removed_running,
+                                },
+                            )
+
+                    # Hybrid routing: send table regions to the LLM OCR backend (when
+                    # configured) and parse the Markdown reply into structured XHTML
+                    # tables. Figure regions are retained as precise illustration crops
+                    # by create_retained_images below.
+                    page_tables: tuple[EpubTableEntry, ...] = ()
+                    if layout_regions and isinstance(backend, LLMVisionOCRBackend):
+                        page_tables = _extract_tables_with_llm(
+                            regions=layout_regions,
+                            source=source,
+                            page_number=page_number,
+                            backend=backend,
+                            config=config,
+                            workspace=workspace,
+                        )
+
+                    # When a table is rendered as a structured XHTML table and the user did
+                    # not opt into also keeping its image, drop table regions from the
+                    # illustration crops (figures are always kept). Layout disabled ->
+                    # None -> legacy heuristic illustration path.
+                    if layout_detector is None:
+                        crop_regions: tuple[LayoutRegion, ...] | None = None
+                    elif page_tables and not config.layout_retain_tables:
+                        crop_regions = tuple(r for r in layout_regions if r.label != "table")
+                    else:
+                        crop_regions = layout_regions
                     images = source.create_retained_images(
                         page_number,
                         builder.images_directory,
                         config,
                         page_text=selected_text,
                         visually_blank=bool(blank is not None and blank.visually_blank),
+                        layout_regions=crop_regions,
                     )
                     for image in images:
                         debug.record_rendered(page_number, image)
@@ -318,6 +571,20 @@ def convert_pdf(
                         ocr_sparse_text_retry_recovered_words=bool(
                             ocr_diagnostics.get("sparse_text_retry_recovered_words", False)
                         ),
+                        layout_regions=[
+                            {
+                                "label": r.label,
+                                "bbox": [
+                                    round(r.x0, 4),
+                                    round(r.y0, 4),
+                                    round(r.x1, 4),
+                                    round(r.y1, 4),
+                                ],
+                                "score": round(r.score, 4),
+                            }
+                            for r in layout_regions
+                        ],
+                        layout_diagnostics=dict(layout_diagnostics),
                     )
                     reports.append(report)
                     pending_pages.append(
@@ -328,6 +595,7 @@ def convert_pdf(
                             images=images,
                             text=selected_text,
                             report=report,
+                            tables=page_tables,
                         )
                     )
                     if progress is not None:
@@ -400,6 +668,7 @@ def convert_pdf(
                         height_points=item.height,
                         images=item.images,
                         page_text=filtered,
+                        tables=item.tables,
                     )
                     filtered_structure_inputs.append(
                         PageStructureInput(
@@ -503,6 +772,7 @@ def convert_pdf(
                     selected_pages=selected_pages,
                     reports=reports,
                     backend_info=backend_info,
+                    layout_info=layout_info,
                     llm_summary=llm_summary,
                     contract=contract,
                     structure=structure_summary,
@@ -565,6 +835,7 @@ def _build_qa_report(
     selected_pages: tuple[int, ...],
     reports: list[PageReport],
     backend_info: dict[str, Any] | None,
+    layout_info: dict[str, Any] | None,
     llm_summary: dict[str, Any],
     contract: dict[str, Any],
     structure: dict[str, Any],
@@ -595,6 +866,10 @@ def _build_qa_report(
     if backend_info is not None:
         generator["ocr_backend"] = str(
             backend_info.get("version", backend_info.get("backend", "unknown"))
+        )
+    if layout_info is not None:
+        generator["layout_backend"] = str(
+            layout_info.get("version", layout_info.get("backend", "unknown"))
         )
     summary: dict[str, Any] = {
         "input_pages": source.page_count,
@@ -672,6 +947,10 @@ def _publication_identifier(
         "tesseract_psm": config.tesseract_psm,
         "disable_ocr": config.disable_ocr,
         "force_ocr": config.force_ocr,
+        "layout_backend": config.layout_backend,
+        "layout_model": config.layout_model,
+        "layout_dpi": config.layout_dpi,
+        "layout_threshold": config.layout_threshold,
         "quality_threshold": config.quality_threshold,
         "minimum_text_characters": config.minimum_text_characters,
         "ocr_improvement_margin": config.ocr_improvement_margin,

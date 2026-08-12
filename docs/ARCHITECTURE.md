@@ -27,7 +27,18 @@ XHTML + images + navigation + OPF
 
 - `pdf.py`: streaming PDF access, embedded text extraction, blank-page measurements, OCR renders,
   selective image classification, and retained-image rendering.
-- `ocr/`: local Tesseract backend and TSV-to-PDF-coordinate parsing.
+- `ocr/`: OCR backends. `tesseract.py` is the local Tesseract backend with TSV-to-PDF
+  coordinate parsing. `llm_vision.py` is the `LLMVisionOCRBackend` that drives any LLM
+  vision endpoint through a pluggable, auto-selected provider. `llm/` holds the public
+  extension point: `LLMOCRProvider` (subclass + `register_provider` to plug in your own
+  API), built-in `OpenAICompatibleProvider` and `AnthropicProvider`, image encoding, and
+  `text_to_word_boxes` synthesis. The `OCRBackend` interface in `base.py` is the
+  pluggable contract shared by Tesseract and the LLM backend.
+- `layout/`: optional CPU layout detection (`PaddleLayoutDetector` wrapping PaddleOCR
+  PicoDet). Produces `LayoutRegion` boxes (figure/table/seal) in PDF points; the
+  converter routes figure regions to precise illustration crops and table regions to
+  the LLM OCR backend, merging overlaps. `LayoutDetector` in `base.py` is the pluggable
+  contract; `none` keeps the legacy heuristic illustration path.
 - `quality.py`: per-page text scoring and embedded/OCR selection.
 - `structure.py`: repeated running-text removal and fallback TOC heading detection.
 - `epub.py`: paragraph reconstruction, reflowable XHTML, navigation, OPF, and deterministic ZIP

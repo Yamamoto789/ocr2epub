@@ -56,10 +56,86 @@ def _add_conversion_options(parser: argparse.ArgumentParser) -> None:
         dest="debug_directory",
         help="Write opt-in staged diagnostic evidence to a new directory",
     )
-    parser.add_argument("--ocr-backend")
+    parser.add_argument(
+        "--ocr-backend",
+        choices=("tesseract", "llm-vision", "openai-vision"),
+        help="Local Tesseract OCR or LLM vision OCR (llm-vision auto-selects provider; "
+        "openai-vision forces the OpenAI-compatible transport)",
+    )
     parser.add_argument("--ocr-languages", help="Tesseract language expression, e.g. chi_tra+eng")
     parser.add_argument("--ocr-dpi", type=int)
     parser.add_argument("--tesseract-psm", type=int)
+    parser.add_argument(
+        "--ocr-llm-endpoint",
+        help="Chat completions (OpenAI-compatible) or Messages (Anthropic) URL for the LLM OCR backend",
+    )
+    parser.add_argument(
+        "--ocr-llm-model",
+        help="Model name; auto-selected from the endpoint when omitted",
+    )
+    parser.add_argument(
+        "--ocr-llm-provider",
+        choices=("auto", "openai", "anthropic"),
+        help="Transport for llm-vision: auto-detect, OpenAI-compatible, or Anthropic Claude",
+    )
+    parser.add_argument(
+        "--ocr-llm-api-key-env",
+        help="Environment variable name holding the OCR LLM API key",
+    )
+    parser.add_argument(
+        "--ocr-llm-allowed-hosts",
+        help="Comma-separated HTTPS host allow-list for remote OCR LLM endpoints",
+    )
+    parser.add_argument("--ocr-llm-prompt", help="Override the OCR transcription prompt")
+    parser.add_argument(
+        "--ocr-llm-detail",
+        choices=("low", "high", "auto"),
+        help="Vision detail level sent to the OCR model",
+    )
+    parser.add_argument("--ocr-llm-max-output-tokens", type=int)
+    parser.add_argument("--ocr-llm-timeout-seconds", type=int)
+    parser.add_argument(
+        "--ocr-llm-confidence",
+        type=float,
+        help="Placeholder confidence (0-100) recorded for synthesized word boxes",
+    )
+    parser.add_argument(
+        "--ocr-llm-max-image-edge",
+        type=int,
+        help="Downscale page images to this long-edge pixel size before upload (0 disables)",
+    )
+    parser.add_argument(
+        "--ocr-llm-max-concurrency",
+        type=int,
+        help="Max parallel LLM requests for table extraction (1-32)",
+    )
+    parser.add_argument(
+        "--layout-backend",
+        choices=("none", "paddle"),
+        help="CPU layout detection (PicoDet) to find figure/table regions before OCR",
+    )
+    parser.add_argument("--layout-model", help="PicoDet layout model name")
+    parser.add_argument("--layout-dpi", type=int, help="DPI for layout detection rendering")
+    parser.add_argument("--layout-threshold", type=float, help="Detection confidence threshold")
+    parser.add_argument("--layout-cpu-threads", type=int, help="CPU threads (0 = default)")
+    parser.add_argument(
+        "--layout-enable-mkldnn",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable MKL-DNN/oneDNN CPU acceleration for layout detection",
+    )
+    parser.add_argument(
+        "--layout-ignore-seal",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Drop detected seal regions",
+    )
+    parser.add_argument(
+        "--layout-retain-tables",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Also keep table images alongside structured XHTML tables",
+    )
     parser.add_argument("--minimum-text-characters", type=int)
     parser.add_argument("--quality-threshold", type=float)
     parser.add_argument("--ocr-improvement-margin", type=float)
@@ -135,9 +211,38 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--output", type=Path, help="Write JSON to a file instead of stdout")
 
     doctor = subparsers.add_parser("doctor", help="Check runtime and local OCR dependencies")
-    doctor.add_argument("--ocr-backend", default="tesseract")
+    doctor.add_argument(
+        "--ocr-backend",
+        default="tesseract",
+        choices=("tesseract", "llm-vision", "openai-vision"),
+    )
     doctor.add_argument("--ocr-languages", default="eng")
     doctor.add_argument("--tesseract-psm", type=int, default=3)
+    doctor.add_argument("--ocr-llm-endpoint")
+    doctor.add_argument("--ocr-llm-model")
+    doctor.add_argument(
+        "--ocr-llm-provider", default="auto", choices=("auto", "openai", "anthropic")
+    )
+    doctor.add_argument("--ocr-llm-api-key-env", default="OPENAI_API_KEY")
+    doctor.add_argument("--ocr-llm-allowed-hosts", default="")
+    doctor.add_argument("--ocr-llm-detail", default="high", choices=("low", "high", "auto"))
+    doctor.add_argument("--ocr-llm-max-output-tokens", type=int, default=4096)
+    doctor.add_argument("--ocr-llm-timeout-seconds", type=int, default=120)
+    doctor.add_argument("--ocr-llm-confidence", type=float, default=None)
+    doctor.add_argument("--ocr-llm-max-image-edge", type=int, default=1568)
+    doctor.add_argument("--ocr-llm-max-concurrency", type=int, default=4)
+    doctor.add_argument("--layout-backend", default="none", choices=("none", "paddle"))
+    doctor.add_argument("--layout-model", default="PicoDet-S_layout_3cls")
+    doctor.add_argument("--layout-dpi", type=int, default=144)
+    doctor.add_argument("--layout-threshold", type=float, default=0.5)
+    doctor.add_argument("--layout-cpu-threads", type=int, default=0)
+    doctor.add_argument(
+        "--layout-enable-mkldnn", action=argparse.BooleanOptionalAction, default=True
+    )
+    doctor.add_argument("--layout-ignore-seal", action=argparse.BooleanOptionalAction, default=True)
+    doctor.add_argument(
+        "--layout-retain-tables", action=argparse.BooleanOptionalAction, default=False
+    )
     doctor.add_argument("--output", type=Path, help="Write JSON to a file instead of stdout")
     return parser
 
@@ -167,6 +272,26 @@ def _conversion_overrides(namespace: argparse.Namespace) -> dict[str, Any]:
         "ocr_languages",
         "ocr_dpi",
         "tesseract_psm",
+        "ocr_llm_endpoint",
+        "ocr_llm_model",
+        "ocr_llm_provider",
+        "ocr_llm_api_key_env",
+        "ocr_llm_allowed_hosts",
+        "ocr_llm_prompt",
+        "ocr_llm_detail",
+        "ocr_llm_max_output_tokens",
+        "ocr_llm_timeout_seconds",
+        "ocr_llm_confidence",
+        "ocr_llm_max_image_edge",
+        "ocr_llm_max_concurrency",
+        "layout_backend",
+        "layout_model",
+        "layout_dpi",
+        "layout_threshold",
+        "layout_cpu_threads",
+        "layout_enable_mkldnn",
+        "layout_ignore_seal",
+        "layout_retain_tables",
         "disable_ocr",
         "force_ocr",
         "minimum_text_characters",
@@ -262,14 +387,39 @@ def _run(namespace: argparse.Namespace) -> int:
             namespace.ocr_backend,
             languages=namespace.ocr_languages,
             psm=namespace.tesseract_psm,
+            llm_endpoint=namespace.ocr_llm_endpoint,
+            llm_model=namespace.ocr_llm_model,
+            llm_provider=namespace.ocr_llm_provider,
+            llm_api_key_env=namespace.ocr_llm_api_key_env,
+            llm_allowed_hosts=namespace.ocr_llm_allowed_hosts,
+            llm_detail=namespace.ocr_llm_detail,
+            llm_max_output_tokens=namespace.ocr_llm_max_output_tokens,
+            llm_timeout_seconds=namespace.ocr_llm_timeout_seconds,
+            llm_confidence=namespace.ocr_llm_confidence,
+            llm_max_image_edge=namespace.ocr_llm_max_image_edge,
         )
         payload = {
             "ocr": backend.check(),
             "privacy": {
-                "network_required_for_conversion": False,
-                "api_key_required_for_conversion": False,
+                "network_required_for_conversion": namespace.ocr_backend
+                in {"llm-vision", "openai-vision"},
+                "api_key_required_for_conversion": namespace.ocr_backend
+                in {"llm-vision", "openai-vision"},
             },
         }
+        if namespace.layout_backend != "none":
+            from .layout import create_layout_detector
+
+            layout_detector = create_layout_detector(
+                namespace.layout_backend,
+                model=namespace.layout_model,
+                threshold=namespace.layout_threshold,
+                cpu_threads=namespace.layout_cpu_threads,
+                enable_mkldnn=namespace.layout_enable_mkldnn,
+                ignore_seal=namespace.layout_ignore_seal,
+            )
+            if layout_detector is not None:
+                payload["layout"] = layout_detector.check()
         _emit(payload, namespace.output)
         return 0
     raise AssertionError(f"unknown command: {namespace.command}")

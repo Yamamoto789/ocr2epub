@@ -48,6 +48,26 @@ class ConversionConfig:
     tesseract_psm: int = 3
     disable_ocr: bool = False
     force_ocr: bool = False
+    ocr_llm_endpoint: str | None = None
+    ocr_llm_model: str | None = None
+    ocr_llm_provider: str = "auto"
+    ocr_llm_api_key_env: str = "OPENAI_API_KEY"
+    ocr_llm_allowed_hosts: str = ""
+    ocr_llm_prompt: str | None = None
+    ocr_llm_detail: str = "high"
+    ocr_llm_max_output_tokens: int = 4096
+    ocr_llm_timeout_seconds: int = 120
+    ocr_llm_confidence: float | None = None
+    ocr_llm_max_image_edge: int = 1568
+    ocr_llm_max_concurrency: int = 4
+    layout_backend: str = "none"
+    layout_model: str = "PicoDet-S_layout_3cls"
+    layout_dpi: int = 144
+    layout_threshold: float = 0.5
+    layout_cpu_threads: int = 0
+    layout_enable_mkldnn: bool = True
+    layout_ignore_seal: bool = True
+    layout_retain_tables: bool = False
     minimum_text_characters: int = 12
     quality_threshold: float = 0.72
     ocr_improvement_margin: float = 0.03
@@ -114,10 +134,62 @@ class ConversionConfig:
             raise ConfigurationError("tesseract_psm must be between 0 and 13")
         if self.disable_ocr and self.force_ocr:
             raise ConfigurationError("disable_ocr and force_ocr cannot both be enabled")
-        if self.ocr_backend != "tesseract":
-            raise ConfigurationError("only the tesseract OCR backend is currently supported")
+        if self.ocr_backend not in {"tesseract", "llm-vision", "openai-vision"}:
+            raise ConfigurationError(
+                "only the tesseract, llm-vision, and openai-vision OCR backends are supported"
+            )
+        if self.ocr_backend in {"llm-vision", "openai-vision"}:
+            if not (self.ocr_llm_endpoint or "").strip():
+                raise ConfigurationError(
+                    "ocr_llm_endpoint is required for ocr_backend=llm-vision or openai-vision"
+                )
+            endpoint = urlsplit(self.ocr_llm_endpoint or "")
+            if endpoint.scheme not in {"http", "https"} or not endpoint.hostname:
+                raise ConfigurationError("ocr_llm_endpoint must be an absolute http or https URL")
+            if endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
+                raise ConfigurationError(
+                    "ocr_llm_endpoint must not contain credentials, query parameters, or a fragment"
+                )
+            if self.ocr_llm_provider not in {"auto", "openai", "anthropic"}:
+                raise ConfigurationError(
+                    "ocr_llm_provider must be auto, openai, or anthropic "
+                    "(custom providers bypass this check and are constructed directly)"
+                )
+            if self.ocr_llm_detail not in {"low", "high", "auto"}:
+                raise ConfigurationError("ocr_llm_detail must be low, high, or auto")
+            if self.ocr_llm_max_output_tokens < 256 or self.ocr_llm_max_output_tokens > 65536:
+                raise ConfigurationError("ocr_llm_max_output_tokens must be between 256 and 65536")
+            if self.ocr_llm_timeout_seconds < 1 or self.ocr_llm_timeout_seconds > 600:
+                raise ConfigurationError("ocr_llm_timeout_seconds must be between 1 and 600")
+            if self.ocr_llm_confidence is not None and not (
+                0.0 <= self.ocr_llm_confidence <= 100.0
+            ):
+                raise ConfigurationError("ocr_llm_confidence must be between 0 and 100 or null")
+            if self.ocr_llm_max_image_edge < 0 or self.ocr_llm_max_image_edge > 8192:
+                raise ConfigurationError(
+                    "ocr_llm_max_image_edge must be between 0 and 8192 (0 disables downscaling)"
+                )
+            if not _ENVIRONMENT_NAME.fullmatch(self.ocr_llm_api_key_env):
+                raise ConfigurationError(
+                    "ocr_llm_api_key_env must be a valid environment variable name"
+                )
+        if self.ocr_llm_max_concurrency < 1 or self.ocr_llm_max_concurrency > 32:
+            raise ConfigurationError("ocr_llm_max_concurrency must be between 1 and 32")
         if not self.ocr_languages.strip():
             raise ConfigurationError("ocr_languages cannot be empty")
+        if self.layout_backend not in {"none", "paddle"}:
+            raise ConfigurationError("layout_backend must be none or paddle")
+        if self.layout_backend == "paddle":
+            if not self.layout_model.strip():
+                raise ConfigurationError("layout_model cannot be empty for layout_backend=paddle")
+            if self.layout_dpi < 72 or self.layout_dpi > 600:
+                raise ConfigurationError("layout_dpi must be between 72 and 600")
+            if not 0.0 <= self.layout_threshold <= 1.0:
+                raise ConfigurationError("layout_threshold must be between 0 and 1")
+            if self.layout_cpu_threads < 0 or self.layout_cpu_threads > 128:
+                raise ConfigurationError(
+                    "layout_cpu_threads must be between 0 and 128 (0 = default)"
+                )
         if self.llm_provider not in {"none", "command", "openai-compatible"}:
             raise ConfigurationError("llm_provider must be none, command, or openai-compatible")
         if self.llm_provider == "command" and not (self.llm_command or "").strip():
@@ -195,6 +267,10 @@ class ConversionConfig:
             payload["llm_command"] = "<configured>"
         if self.llm_endpoint:
             payload["llm_endpoint"] = "<configured>"
+        if self.ocr_llm_endpoint:
+            payload["ocr_llm_endpoint"] = "<configured>"
+        if self.ocr_llm_prompt:
+            payload["ocr_llm_prompt"] = "<configured>"
         if self.debug_directory:
             payload["debug_directory"] = "<configured>"
         return payload

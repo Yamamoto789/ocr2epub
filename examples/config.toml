@@ -35,6 +35,38 @@ tesseract_psm = 3
 disable_ocr = false
 force_ocr = false
 
+# LLM vision OCR backend. `llm-vision` auto-selects the transport (OpenAI-compatible
+# for DeepSeek-OCR via Novita/local vLLM, OpenAI, Gemini-compat, OpenRouter; Anthropic
+# for Claude) and auto-selects the model from the endpoint when omitted. Set
+# ocr_llm_endpoint + (for remote hosts) ocr_llm_allowed_hosts + the API key env var.
+# Page images are uploaded to the endpoint, so prefer this only for non-sensitive
+# content or local servers. Force a transport with ocr_llm_provider = "openai"|"anthropic".
+# ocr_backend = "llm-vision"
+# ocr_llm_endpoint = "http://127.0.0.1:8000/v1/chat/completions"
+# ocr_llm_model = "deepseek-ai/DeepSeek-OCR-2"   # optional; auto-selected when omitted
+# ocr_llm_provider = "auto"            # auto | openai | anthropic
+# ocr_llm_api_key_env = "OPENAI_API_KEY"
+# ocr_llm_allowed_hosts = ""           # required for remote HTTPS hosts
+# ocr_llm_detail = "high"             # low | high | auto
+# ocr_llm_max_output_tokens = 4096
+# ocr_llm_timeout_seconds = 120
+# ocr_llm_confidence = 95.0            # placeholder confidence (0-100) or null
+# ocr_llm_max_image_edge = 1568        # downscale long edge before upload; 0 disables
+# ocr_llm_max_concurrency = 4           # parallel LLM requests for table extraction (1-32)
+
+# CPU layout detection (PicoDet via PaddleOCR, ~17 ms/page, no GPU). Finds figure/table
+# regions before OCR so figures are cropped precisely and tables are routed to the LLM
+# OCR backend for text extraction. Requires the optional [layout] extra. "none" keeps
+# the legacy heuristic illustration path.
+# layout_backend = "paddle"
+# layout_model = "PicoDet-S_layout_3cls"
+# layout_dpi = 144
+# layout_threshold = 0.5
+# layout_cpu_threads = 0            # 0 = default
+# layout_enable_mkldnn = true
+# layout_ignore_seal = true
+# layout_retain_tables = false     # also keep table images alongside structured XHTML tables
+
 # Embedded/OCR quality selection.
 minimum_text_characters = 12
 quality_threshold = 0.72

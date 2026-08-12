@@ -89,7 +89,7 @@ with st.sidebar:
                 f"{ocr_check.get('version', 'Tesseract')}  \n"
                 f"模型：{', '.join(ocr_check.get('requested_languages', []))}"
             )
-    st.caption("所有 OCR 與驗收都在本機執行；UI 不會啟用 LLM，也不會上傳書籍內容。")
+    st.caption("預設全程本機離線執行；LLM OCR 與版面偵測為選用，啟用 LLM OCR 時表格圖片會上傳至你指定的 API。")
 
 st.title("PDF 轉可重排 EPUB")
 st.caption("保留可選取文字、封面與有效插圖，建立可直接跳轉的目錄。")
@@ -185,6 +185,63 @@ with st.form("conversion_settings"):
                 ["自動", "只用 PDF 書籤", "不建立章節目錄"],
             )
 
+    with st.expander("LLM 與版面偵測（選用）", icon=":material/ai"):
+        st.caption(
+            "預設為離線 Tesseract。啟用 LLM OCR 或版面偵測會改變隱私邊界：LLM OCR 會把頁面"
+            "圖片上傳到你指定的 API；版面偵測在本機 CPU 執行，不上傳內容。"
+        )
+        llm_enabled = st.checkbox("啟用 LLM OCR（表格結構抽取）", value=False)
+        if llm_enabled:
+            llm_cols = st.columns(2)
+            with llm_cols[0]:
+                ocr_llm_endpoint = st.text_input(
+                    "LLM OCR endpoint",
+                    value="https://api.novita.ai/v3/openai/chat/completions",
+                    help="OpenAI-compatible 或 Anthropic Messages URL",
+                )
+            with llm_cols[1]:
+                ocr_llm_model = st.text_input(
+                    "LLM OCR 模型",
+                    value="deepseek/deepseek-ocr-2",
+                    help="留空則依 endpoint 自動選（Claude→claude-sonnet-4-5、Novita→deepseek/deepseek-ocr-2）",
+                )
+            llm_key_cols = st.columns(2)
+            with llm_key_cols[0]:
+                ocr_llm_api_key_env = st.text_input(
+                    "API key 環境變數名稱", value="NOVITA_API_KEY"
+                )
+            with llm_key_cols[1]:
+                ocr_llm_allowed_hosts = st.text_input(
+                    "允許的 HTTPS host", value="api.novita.ai"
+                )
+            ocr_llm_max_concurrency = st.slider("表格抽取並發數", 1, 16, 4)
+        else:
+            ocr_llm_endpoint = ""
+            ocr_llm_model = ""
+            ocr_llm_api_key_env = "OPENAI_API_KEY"
+            ocr_llm_allowed_hosts = ""
+            ocr_llm_max_concurrency = 4
+        layout_enabled = st.checkbox("啟用版面偵測（CPU，找表格/示意圖）", value=False)
+        if layout_enabled:
+            layout_cols = st.columns(2)
+            with layout_cols[0]:
+                layout_model = st.selectbox(
+                    "版面模型",
+                    ["PicoDet-S_layout_3cls", "PP-DocLayout-S", "PP-DocLayout-L"],
+                    format_func={
+                        "PicoDet-S_layout_3cls": "PicoDet-S · 3 類（快）",
+                        "PP-DocLayout-S": "PP-DocLayout-S · 23 類（快）",
+                        "PP-DocLayout-L": "PP-DocLayout-L · 23 類（精）",
+                    }.get,
+                )
+            with layout_cols[1]:
+                layout_threshold = st.slider("偵測信心門檻", 0.3, 0.9, 0.5, 0.05)
+            layout_retain_tables = st.checkbox("同時保留表格圖與結構表", value=False)
+        else:
+            layout_model = "PicoDet-S_layout_3cls"
+            layout_threshold = 0.5
+            layout_retain_tables = False
+
     with st.container(horizontal=True, horizontal_alignment="right"):
         sample_submitted = st.form_submit_button(
             "執行抽樣測試",
@@ -238,13 +295,28 @@ if sample_submitted or full_submitted:
             output_profile=output_profile,
             running_text_mode="auto" if running_text else "off",
             toc_mode=toc_mode,
+            ocr_backend="llm-vision" if llm_enabled else "tesseract",
             ocr_languages=ocr_languages,
             ocr_dpi=ocr_dpi,
             tesseract_psm=tesseract_psm,
+            ocr_llm_endpoint=ocr_llm_endpoint.strip() or None,
+            ocr_llm_model=ocr_llm_model.strip() or None,
+            ocr_llm_api_key_env=ocr_llm_api_key_env.strip() or "OPENAI_API_KEY",
+            ocr_llm_allowed_hosts=ocr_llm_allowed_hosts.strip(),
+            ocr_llm_max_concurrency=ocr_llm_max_concurrency,
+            layout_backend="paddle" if layout_enabled else "none",
+            layout_model=layout_model,
+            layout_threshold=layout_threshold,
+            layout_retain_tables=layout_retain_tables,
             force_ocr=ocr_mode == "全新 OCR",
             overwrite=True,
             llm_provider="none",
         ).validate()
+        if llm_enabled:
+            st.warning(
+                "已啟用 LLM OCR：表格圖片會上傳至你指定的 API。請確認內容非敏感。",
+                icon=":material/cloud_upload:",
+            )
         status.write(f"來源：{source_info['pages']} 頁；本次處理 {len(selected_pages)} 頁。")
         status.write(f"OCR：{ocr_languages}，{ocr_dpi} DPI，PSM {tesseract_psm}。")
 

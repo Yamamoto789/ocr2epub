@@ -1,0 +1,281 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ocr2epub.config import ConversionConfig
+from ocr2epub.errors import ConfigurationError, OCRDependencyError, OCRExecutionError
+from ocr2epub.models import PageText
+from ocr2epub.ocr import create_ocr_backend
+from ocr2epub.ocr.llm import (
+    resolve_model,
+    resolve_provider_name,
+    text_to_word_boxes,
+)
+from ocr2epub.ocr.llm_vision import LLMVisionOCRBackend
+
+urllib_request_type = Any
+
+
+def test_text_to_word_boxes_splits_cjk_and_groups_lines() -> None:
+    text = "你好 world\n第二行"
+    words = text_to_word_boxes(text, page_width=100.0, page_height=200.0)
+    assert [w.text for w in words] == ["你", "好", "world", "第", "二", "行"]
+    line_ones = [w for w in words if w.line == 1]
+    line_twos = [w for w in words if w.line == 2]
+    assert {w.text for w in line_ones} == {"你", "好", "world"}
+    assert {w.text for w in line_twos} == {"第", "二", "行"}
+    assert min(w.y0 for w in line_twos) > max(w.y0 for w in line_ones)
+    for word in words:
+        assert word.x1 > word.x0 and word.y1 > word.y0
+        assert word.x0 >= -2.0 and word.x1 <= 102.0
+    assert [w.order for w in line_ones] == [1, 2, 3]
+    assert [w.order for w in line_twos] == [1, 2, 3]
+
+
+def test_text_to_word_boxes_empty_and_bad_dimensions() -> None:
+    assert text_to_word_boxes("", page_width=100.0, page_height=200.0) == ()
+    with pytest.raises(OCRExecutionError):
+        text_to_word_boxes("x", page_width=0.0, page_height=200.0)
+
+
+def test_resolve_provider_name_auto_detects_claude_and_anthropic_host() -> None:
+    assert (
+        resolve_provider_name(provider="auto", model="claude-sonnet-4-5", endpoint="x")
+        == "anthropic"
+    )
+    assert (
+        resolve_provider_name(
+            provider="auto", model=None, endpoint="https://api.anthropic.com/v1/messages"
+        )
+        == "anthropic"
+    )
+    assert (
+        resolve_provider_name(provider="auto", model="deepseek/deepseek-ocr-2", endpoint="x")
+        == "openai"
+    )
+    assert resolve_provider_name(provider="openai", model="claude-x", endpoint="x") == "openai"
+
+
+def test_resolve_model_picks_defaults_per_provider_and_host() -> None:
+    assert (
+        resolve_model(
+            provider="anthropic", model=None, endpoint="https://api.anthropic.com/v1/messages"
+        )
+        == "claude-sonnet-4-5"
+    )
+    assert (
+        resolve_model(
+            provider="openai",
+            model=None,
+            endpoint="https://api.novita.ai/v3/openai/chat/completions",
+        )
+        == "deepseek/deepseek-ocr-2"
+    )
+    assert (
+        resolve_model(
+            provider="openai", model=None, endpoint="https://api.openai.com/v1/chat/completions"
+        )
+        == "gpt-4o-mini"
+    )
+    assert resolve_model(provider="openai", model="custom", endpoint="x") == "custom"
+    with pytest.raises(ConfigurationError, match="local endpoint"):
+        resolve_model(
+            provider="openai", model=None, endpoint="http://127.0.0.1:8000/v1/chat/completions"
+        )
+    with pytest.raises(ConfigurationError, match="could not be auto-selected"):
+        resolve_model(provider="openai", model=None, endpoint="https://api.unknown.invalid/v1/chat")
+
+
+class _FakeResponse:
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+        self._read = False
+
+    def read(self, limit: int = -1) -> bytes:
+        if self._read:
+            return b""
+        self._read = True
+        return self._payload if limit < 0 else self._payload[:limit]
+
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+class _FakeOpener:
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+        self.last_request: urllib_request_type | None = None
+
+    def open(self, request: urllib_request_type, timeout: float | None = None) -> _FakeResponse:
+        self.last_request = request
+        return _FakeResponse(self._payload)
+
+
+def _patch_opener(monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]) -> _FakeOpener:
+    import urllib.request
+
+    opener = _FakeOpener(json.dumps(payload).encode("utf-8"))
+
+    def fake_build_opener(*handlers: object) -> _FakeOpener:
+        return opener
+
+    monkeypatch.setattr(urllib.request, "build_opener", fake_build_opener)
+    return opener
+
+
+def _make_image(path: Path) -> None:
+    from PIL import Image
+
+    Image.new("RGB", (50, 60), color="white").save(path, format="PNG")
+
+
+def test_llm_vision_recognize_auto_selects_openai_and_synthesizes_boxes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = {"choices": [{"message": {"content": "第一行文字\nsecond line"}}]}
+    opener = _patch_opener(monkeypatch, payload)
+    image = tmp_path / "page.png"
+    _make_image(image)
+    backend = LLMVisionOCRBackend(
+        endpoint="http://127.0.0.1:8000/v1/chat/completions",
+        model="deepseek-ai/DeepSeek-OCR-2",
+    )
+    page_text = backend.recognize(image, page_width=100.0, page_height=200.0)
+    assert isinstance(page_text, PageText)
+    assert page_text.source == "ocr"
+    assert page_text.text == "第一行文字\nsecond line"
+    assert len(page_text.words) == 7  # 5 CJK + 2 Latin tokens
+    body = json.loads(opener.last_request.data.decode("utf-8"))  # type: ignore[union-attr]
+    assert body["model"] == "deepseek-ai/DeepSeek-OCR-2"
+    assert body["messages"][1]["content"][1]["image_url"]["url"].startswith(
+        "data:image/png;base64,"
+    )
+    assert backend.version() == "llm-vision:openai:deepseek-ai/DeepSeek-OCR-2"
+
+
+def test_llm_vision_recognize_uses_anthropic_messages_shape_for_claude(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = {"content": [{"type": "text", "text": "Claude 轉出的文字"}]}
+    opener = _patch_opener(monkeypatch, payload)
+    image = tmp_path / "page.png"
+    _make_image(image)
+    backend = LLMVisionOCRBackend(
+        endpoint="https://api.anthropic.com/v1/messages",
+        model="claude-sonnet-4-5",
+        provider="anthropic",
+        api_key_env="ANTHROPIC_API_KEY",
+        allowed_hosts="api.anthropic.com",
+    )
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    page_text = backend.recognize(image, page_width=100.0, page_height=200.0)
+    assert page_text.text == "Claude 轉出的文字"
+    req = opener.last_request
+    headers = {k.lower(): v for k, v in req.headers.items()}  # type: ignore[union-attr]
+    assert headers["x-api-key"] == "sk-test"
+    assert headers["anthropic-version"] == "2023-06-01"
+    body = json.loads(req.data.decode("utf-8"))  # type: ignore[union-attr]
+    assert body["model"] == "claude-sonnet-4-5"
+    assert body["messages"][0]["content"][1]["type"] == "image"
+    assert body["messages"][0]["content"][1]["source"]["type"] == "base64"
+    assert backend.version() == "llm-vision:anthropic:claude-sonnet-4-5"
+
+
+def test_llm_vision_check_rejects_remote_http_and_requires_allow_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(OCRDependencyError, match="HTTPS"):
+        LLMVisionOCRBackend(
+            endpoint="http://api.example.com/v1/chat/completions",
+            model="m",
+            allowed_hosts="api.example.com",
+        ).check()
+    with pytest.raises(OCRDependencyError, match="allow-listed"):
+        LLMVisionOCRBackend(
+            endpoint="https://api.example.com/v1/chat/completions", model="m"
+        ).check()
+
+
+def test_llm_vision_check_requires_api_key_for_remote(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(OCRDependencyError, match="API key"):
+        LLMVisionOCRBackend(
+            endpoint="https://api.example.com/v1/chat/completions",
+            model="m",
+            allowed_hosts="api.example.com",
+        ).check()
+
+
+def test_llm_vision_check_accepts_local_without_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    info = LLMVisionOCRBackend(
+        endpoint="http://127.0.0.1:8000/v1/chat/completions",
+        model="deepseek-ai/DeepSeek-OCR-2",
+    ).check()
+    assert info["provider"] == "openai"
+    assert info["host_allow_list_required"] is False
+
+
+def test_config_llm_vision_requires_endpoint_and_validates_provider() -> None:
+    with pytest.raises(ConfigurationError, match="ocr_llm_endpoint is required"):
+        ConversionConfig(ocr_backend="llm-vision", ocr_llm_model="m").validate()
+    with pytest.raises(ConfigurationError, match="ocr_llm_provider must be"):
+        ConversionConfig(
+            ocr_backend="llm-vision",
+            ocr_llm_endpoint="https://api.example.com/v1/chat/completions",
+            ocr_llm_provider="gemini",
+        ).validate()
+    # model is now optional (auto-selected); a valid config validates without it.
+    config = ConversionConfig(
+        ocr_backend="llm-vision",
+        ocr_llm_endpoint="https://api.anthropic.com/v1/messages",
+        ocr_llm_allowed_hosts="api.anthropic.com",
+    ).validate()
+    assert config.ocr_llm_provider == "auto"
+
+
+def test_config_redacts_llm_endpoint_and_prompt() -> None:
+    config = ConversionConfig(
+        ocr_backend="llm-vision",
+        ocr_llm_endpoint="https://api.example.com/v1/chat/completions",
+        ocr_llm_model="m",
+        ocr_llm_allowed_hosts="api.example.com",
+        ocr_llm_prompt="custom prompt",
+    ).validate()
+    public = config.public_dict()
+    assert public["ocr_llm_endpoint"] == "<configured>"
+    assert public["ocr_llm_prompt"] == "<configured>"
+
+
+def test_create_ocr_backend_dispatches_llm_vision_and_openai_vision_alias() -> None:
+    llm = create_ocr_backend(
+        "llm-vision",
+        languages="eng",
+        psm=3,
+        llm_endpoint="http://127.0.0.1:8000/v1/chat/completions",
+        llm_model="deepseek-ai/DeepSeek-OCR-2",
+    )
+    assert isinstance(llm, LLMVisionOCRBackend)
+    # openai-vision alias forces the openai transport even with a claude model.
+    alias = create_ocr_backend(
+        "openai-vision",
+        languages="eng",
+        psm=3,
+        llm_endpoint="http://127.0.0.1:8000/v1/chat/completions",
+        llm_model="claude-sonnet-4-5",
+    )
+    assert isinstance(alias, LLMVisionOCRBackend)
+    assert alias.check()["provider"] == "openai"
+
+
+def test_create_ocr_backend_llm_vision_requires_endpoint() -> None:
+    with pytest.raises(ConfigurationError, match="ocr_llm_endpoint is required"):
+        create_ocr_backend("llm-vision", languages="eng", psm=3)

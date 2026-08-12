@@ -36,12 +36,23 @@ class EpubParagraphEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class EpubTableEntry:
+    """A structured table to render as an XHTML <table>."""
+
+    table_id: str
+    caption: str
+    header: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class EpubPageEntry:
     source_page_number: int
     page_id: str
     xhtml_path: str
     images: tuple[EpubImageEntry, ...]
     paragraphs: tuple[EpubParagraphEntry, ...]
+    tables: tuple[EpubTableEntry, ...] = ()
 
 
 @dataclass(slots=True)
@@ -105,6 +116,7 @@ class EpubBuilder:
         height_points: float,
         images: tuple[PageImageAsset, ...],
         page_text: PageText,
+        tables: tuple[EpubTableEntry, ...] = (),
     ) -> EpubPageEntry:
         del width_points, height_points
         page_id = f"section-{page_number:06d}"
@@ -132,6 +144,7 @@ class EpubBuilder:
             xhtml_path=xhtml_path,
             images=image_entries,
             paragraphs=paragraph_entries,
+            tables=tables,
         )
         xhtml = _page_xhtml(
             entry=entry,
@@ -221,6 +234,7 @@ def _page_xhtml(
         f'        <p id="{paragraph.paragraph_id}">{html.escape(paragraph.text)}</p>'
         for paragraph in entry.paragraphs
     )
+    tables = "\n".join(_table_xhtml(table) for table in entry.tables)
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html
@@ -241,6 +255,7 @@ def _page_xhtml(
 {figures}
       <div class="text-content" data-source="{source}">
 {paragraphs}
+{tables}
       </div>
     </section>
   </body>
@@ -261,6 +276,30 @@ def _figure_xhtml(image: PageImageAsset) -> str:
         f'        <img src="{html.escape(image.href, quote=True)}" '
         f'alt="{html.escape(alt, quote=True)}"/>\n'
         "      </figure>"
+    )
+
+
+def _table_xhtml(table: EpubTableEntry) -> str:
+    caption = (
+        f"        <caption>{html.escape(table.caption)}</caption>\n"
+        if table.caption.strip()
+        else ""
+    )
+    header_cells = "\n".join(f"          <th>{html.escape(cell)}</th>" for cell in table.header)
+    header = (
+        f"        <thead>\n          <tr>\n{header_cells}\n          </tr>\n        </thead>\n"
+        if table.header
+        else ""
+    )
+    body_rows = []
+    for row in table.rows:
+        cells = "\n".join(f"          <td>{html.escape(cell)}</td>" for cell in row)
+        body_rows.append(f"          <tr>\n{cells}\n          </tr>")
+    body = f"        <tbody>\n{''.join(body_rows)}\n        </tbody>" if body_rows else ""
+    return (
+        f'        <table id="{html.escape(table.table_id, quote=True)}">\n'
+        f"{caption}{header}{body}\n"
+        "        </table>"
     )
 
 
@@ -580,6 +619,28 @@ figure img {
   max-width: 100%;
   max-height: 90vh;
   margin: 0 auto;
+}
+.text-content table {
+  border-collapse: collapse;
+  margin: 1em 0;
+  break-inside: avoid;
+  width: 100%;
+}
+.text-content table caption {
+  caption-side: top;
+  font-size: 0.92em;
+  margin-bottom: 0.4em;
+}
+.text-content th,
+.text-content td {
+  border: 1px solid #bbb;
+  padding: 0.35em 0.5em;
+  text-align: start;
+  vertical-align: top;
+}
+.text-content th {
+  background: #f2f2f2;
+  font-weight: 600;
 }
 figure.cover {
   break-after: page;

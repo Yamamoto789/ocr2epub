@@ -159,6 +159,12 @@ def run_conversion_workflow(
             "llm_command": None,
             "llm_endpoint": None,
             "llm_model": None,
+            # public_dict() masks these for QA redaction; restore the real values so the
+            # llm-vision OCR backend can actually run when the user opted into it.
+            "ocr_llm_endpoint": config.ocr_llm_endpoint,
+            "ocr_llm_model": config.ocr_llm_model,
+            "ocr_llm_allowed_hosts": config.ocr_llm_allowed_hosts,
+            "ocr_llm_prompt": config.ocr_llm_prompt,
             "debug_directory": config.debug_directory,
             "overwrite": True,
         }

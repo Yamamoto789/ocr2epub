@@ -11,6 +11,7 @@ from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from .config import ConversionConfig
 from .errors import PDFError
+from .layout import LayoutRegion
 from .models import BlankMetrics, Bookmark, PageImageAsset, PageText, WordBox
 from .util import sha256_file
 
@@ -213,6 +214,39 @@ class PDFSource:
         except Exception as exc:
             raise PDFError(f"OCR rendering failed on page {page_number}: {exc}") from exc
 
+    def render_region_image(
+        self,
+        page_number: int,
+        bbox: tuple[float, float, float, float],
+        destination: Path,
+        *,
+        dpi: int,
+    ) -> tuple[int, int]:
+        """Render a clipped PDF region to PNG. Returns (pixel_width, pixel_height)."""
+
+        page = self.page(page_number)
+        page_width = float(page.rect.width)
+        page_height = float(page.rect.height)
+        clip = pymupdf.Rect(
+            max(0.0, bbox[0]),
+            max(0.0, bbox[1]),
+            min(page_width, bbox[2]),
+            min(page_height, bbox[3]),
+        )
+        try:
+            pixmap = page.get_pixmap(
+                dpi=dpi,
+                colorspace=pymupdf.csRGB,
+                alpha=False,
+                annots=True,
+                clip=clip,
+            )
+            image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+            image.save(destination, format="PNG", optimize=False)
+        except Exception as exc:
+            raise PDFError(f"region rendering failed on page {page_number}: {exc}") from exc
+        return pixmap.width, pixmap.height
+
     def create_page_image(
         self,
         page_number: int,
@@ -275,6 +309,7 @@ class PDFSource:
         *,
         page_text: PageText,
         visually_blank: bool,
+        layout_regions: tuple[LayoutRegion, ...] | None = None,
     ) -> tuple[PageImageAsset, ...]:
         """Create only images that carry information not represented by EPUB text.
 
@@ -284,6 +319,11 @@ class PDFSource:
         publication cover, visually rich internal covers, or as a last-resort fallback when
         no text could be recovered. Independently placed, substantial images are cropped as
         illustrations.
+
+        When ``layout_regions`` is a tuple (layout detection enabled), figure/table regions
+        are cropped precisely from the model's boxes instead of the legacy heuristic
+        image-info pass. An empty tuple still means "layout mode" (no illustrations); pass
+        ``None`` to use the legacy heuristic path.
         """
 
         if page_number == 1 or self._looks_like_internal_cover(page_number, page_text):
@@ -301,7 +341,85 @@ class PDFSource:
             )
         if visually_blank:
             return ()
+        if layout_regions is not None:
+            return self._create_layout_illustrations(
+                page_number, destination_directory, config, regions=layout_regions
+            )
         return self._create_illustration_images(page_number, destination_directory, config)
+
+    def _create_layout_illustrations(
+        self,
+        page_number: int,
+        destination_directory: Path,
+        config: ConversionConfig,
+        *,
+        regions: tuple[LayoutRegion, ...],
+    ) -> tuple[PageImageAsset, ...]:
+        page = self.page(page_number)
+        page_width = float(page.rect.width)
+        page_height = float(page.rect.height)
+        # Keep figure and table regions; tables are retained as visible illustrations so
+        # their structure is preserved while their text is extracted separately.
+        crops = [r for r in regions if r.label in {"figure", "table", "image"} and r.area > 0]
+        if not crops:
+            return ()
+        destination_directory.mkdir(parents=True, exist_ok=True)
+        assets: list[PageImageAsset] = []
+        for index, region in enumerate(crops, start=1):
+            bbox = (
+                max(0.0, region.x0),
+                max(0.0, region.y0),
+                min(page_width, region.x1),
+                min(page_height, region.y1),
+            )
+            if bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
+                continue
+            suffix = ".jpg" if config.image_format == "jpeg" else ".png"
+            destination = (
+                destination_directory / f"illustration-{page_number:06d}-{index:02d}{suffix}"
+            )
+            colorspace = pymupdf.csRGB if config.image_mode == "rgb" else pymupdf.csGRAY
+            try:
+                pixmap = page.get_pixmap(
+                    dpi=config.image_dpi,
+                    colorspace=colorspace,
+                    alpha=False,
+                    annots=True,
+                    clip=pymupdf.Rect(bbox),
+                )
+                mode = "RGB" if colorspace == pymupdf.csRGB else "L"
+                image = Image.frombytes(mode, (pixmap.width, pixmap.height), pixmap.samples)
+                if config.image_format == "jpeg":
+                    image.save(
+                        destination,
+                        format="JPEG",
+                        quality=config.jpeg_quality,
+                        optimize=False,
+                        progressive=False,
+                        subsampling=0,
+                    )
+                    media_type = "image/jpeg"
+                else:
+                    image.save(destination, format="PNG", optimize=False)
+                    media_type = "image/png"
+            except Exception as exc:
+                raise PDFError(
+                    f"layout illustration rendering failed on page {page_number}: {exc}"
+                ) from exc
+            assets.append(
+                PageImageAsset(
+                    path=destination,
+                    href=f"../images/{destination.name}",
+                    media_type=media_type,
+                    strategy="rendered",
+                    page_bbox=bbox,
+                    pixel_width=image.width,
+                    pixel_height=image.height,
+                    sha256=sha256_file(destination),
+                    role="illustration",
+                )
+            )
+        return tuple(assets)
 
     def _looks_like_internal_cover(self, page_number: int, page_text: PageText) -> bool:
         if len(page_text.words) > 5:

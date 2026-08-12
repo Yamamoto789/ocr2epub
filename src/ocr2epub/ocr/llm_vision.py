@@ -1,0 +1,212 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from ..errors import OCRDependencyError, OCRExecutionError
+from ..models import PageText
+from .base import OCRBackend
+from .llm import (
+    SYSTEM_POLICY,
+    LLMOCRProvider,
+    LLMOCRRequest,
+    create_llm_provider,
+    encode_image,
+    is_local_endpoint,
+    resolve_model,
+    resolve_provider_name,
+    text_to_word_boxes,
+)
+
+_DEFAULT_PROMPT = (
+    "You are a high-accuracy OCR engine. Transcribe every visible character in the image exactly "
+    "as printed, preserving the original reading order and line breaks. Output only the "
+    "transcribed text. Do not add explanations, commentary, markdown formatting, or page "
+    "headers/footers that are not part of the body. Use a single newline between visual lines."
+)
+
+TABLE_PROMPT = (
+    "You are a high-accuracy OCR engine specialized in tables. Transcribe the table in the "
+    "image as a GitHub-flavored Markdown table. Use the first row as the header row followed "
+    "by a separator row (|---|...). Output ONLY the Markdown table, no explanation, no code "
+    "fence, no surrounding text. If the image is not a table, output an empty line."
+)
+
+
+class LLMVisionOCRBackend(OCRBackend):
+    """LLM vision OCR with pluggable, auto-selected providers.
+
+    Resolves the transport provider from the model/endpoint (or an explicit
+    ``provider`` setting): ``anthropic`` for Claude Messages API, ``openai`` for
+    any OpenAI-compatible chat completions endpoint (DeepSeek-OCR via Novita or
+    local vLLM, OpenAI, Gemini-compat, OpenRouter). The model is auto-selected
+    when omitted. Custom providers can be registered via
+    :func:`ocr2epub.ocr.llm.register_provider`.
+    """
+
+    def __init__(
+        self,
+        *,
+        endpoint: str,
+        model: str | None = None,
+        provider: str = "auto",
+        api_key_env: str = "OPENAI_API_KEY",
+        allowed_hosts: str = "",
+        prompt: str | None = None,
+        detail: str = "high",
+        max_output_tokens: int = 4096,
+        timeout_seconds: int = 120,
+        confidence: float | None = None,
+        max_image_edge: int = 1568,
+    ) -> None:
+        self.endpoint = endpoint
+        self.model = model
+        self.provider_name = provider
+        self.api_key_env = api_key_env
+        self.allowed_hosts = _parse_allowed_hosts(allowed_hosts)
+        self.prompt = prompt or _DEFAULT_PROMPT
+        self.detail = detail
+        self.max_output_tokens = max_output_tokens
+        self.timeout_seconds = timeout_seconds
+        self.confidence = confidence
+        self.max_image_edge = max_image_edge
+        self._resolved_provider: str | None = None
+        self._resolved_model: str | None = None
+        self._provider: LLMOCRProvider | None = None
+        self._api_key: str | None = None
+        self._last_diagnostics: dict[str, Any] = {}
+
+    @property
+    def name(self) -> str:
+        return "llm-vision"
+
+    def version(self) -> str:
+        self._ensure_resolved()
+        return f"llm-vision:{self._resolved_provider}:{self._resolved_model}"
+
+    def _ensure_resolved(self) -> None:
+        if self._provider is not None:
+            return
+        endpoint = urlsplit(self.endpoint)
+        hostname = (endpoint.hostname or "").lower().rstrip(".")
+        if endpoint.scheme not in {"http", "https"} or not hostname:
+            raise OCRDependencyError("ocr_llm_endpoint must be an absolute http or https URL")
+        if endpoint.username or endpoint.password or endpoint.fragment:
+            raise OCRDependencyError("ocr_llm_endpoint must not contain credentials or a fragment")
+        is_local = is_local_endpoint(self.endpoint)
+        if endpoint.scheme == "http" and not is_local:
+            raise OCRDependencyError("remote OCR LLM endpoints must use HTTPS")
+        if not is_local and hostname not in self.allowed_hosts:
+            raise OCRDependencyError(
+                "remote OCR LLM endpoint host is not explicitly allow-listed by ocr_llm_allowed_hosts"
+            )
+        api_key = os.environ.get(self.api_key_env)
+        if not is_local and not api_key:
+            raise OCRDependencyError(
+                f"API key environment variable {self.api_key_env!r} is not set"
+            )
+        provider_name = resolve_provider_name(
+            provider=self.provider_name, model=self.model, endpoint=self.endpoint
+        )
+        resolved_model = resolve_model(
+            provider=provider_name, model=self.model, endpoint=self.endpoint
+        )
+        provider = create_llm_provider(provider_name, system_policy=SYSTEM_POLICY)
+        self._resolved_provider = provider_name
+        self._resolved_model = resolved_model
+        self._provider = provider
+        self._api_key = api_key
+
+    def check(self) -> dict[str, object]:
+        self._ensure_resolved()
+        return {
+            "backend": self.name,
+            "version": self.version(),
+            "provider": self._resolved_provider,
+            "endpoint": self.endpoint,
+            "model": self._resolved_model,
+            "api_key_env": self.api_key_env,
+            "detail": self.detail,
+            "host_allow_list_required": not is_local_endpoint(self.endpoint),
+        }
+
+    def recognize(
+        self,
+        image_path: Path,
+        *,
+        page_width: float,
+        page_height: float,
+    ) -> PageText:
+        if not image_path.is_file():
+            raise OCRExecutionError(f"OCR image does not exist: {image_path}")
+        self._ensure_resolved()
+        assert self._provider is not None
+        assert self._resolved_model is not None
+        image_bytes, media_type = encode_image(image_path, max_edge=self.max_image_edge)
+        request = LLMOCRRequest(
+            image_bytes=image_bytes,
+            media_type=media_type,
+            prompt=self.prompt,
+            model=self._resolved_model,
+            max_tokens=self.max_output_tokens,
+            detail=self.detail,
+            timeout_seconds=self.timeout_seconds,
+            api_key=self._api_key,
+            endpoint=self.endpoint,
+        )
+        result = self._provider.transcribe(request)
+        text = result.text
+        words = text_to_word_boxes(
+            text,
+            page_width=page_width,
+            page_height=page_height,
+            confidence=self.confidence,
+        )
+        self._last_diagnostics = {
+            "provider": result.provider,
+            "model": result.model,
+            "output_characters": len(text),
+            "output_lines": text.count("\n") + 1 if text else 0,
+            "synthesized_word_boxes": len(words),
+        }
+        return PageText(
+            text=text,
+            words=words,
+            source="ocr",
+            mean_confidence=self.confidence,
+        )
+
+    def last_diagnostics(self) -> dict[str, Any]:
+        return dict(self._last_diagnostics)
+
+    def transcribe_text(self, image_path: Path, *, prompt: str) -> str:
+        """Transcribe an image region with a custom prompt and return raw text only.
+
+        Used for structured extraction (e.g. tables) where the caller wants the model's
+        raw reply rather than synthesized word boxes. Reuses the resolved provider/model.
+        """
+
+        if not image_path.is_file():
+            raise OCRExecutionError(f"OCR image does not exist: {image_path}")
+        self._ensure_resolved()
+        assert self._provider is not None
+        assert self._resolved_model is not None
+        image_bytes, media_type = encode_image(image_path, max_edge=self.max_image_edge)
+        request = LLMOCRRequest(
+            image_bytes=image_bytes,
+            media_type=media_type,
+            prompt=prompt,
+            model=self._resolved_model,
+            max_tokens=self.max_output_tokens,
+            detail=self.detail,
+            timeout_seconds=self.timeout_seconds,
+            api_key=self._api_key,
+            endpoint=self.endpoint,
+        )
+        return self._provider.transcribe(request).text
+
+
+def _parse_allowed_hosts(value: str) -> frozenset[str]:
+    return frozenset(host.strip().lower().rstrip(".") for host in value.split(",") if host.strip())
