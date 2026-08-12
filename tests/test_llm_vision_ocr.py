@@ -279,3 +279,26 @@ def test_create_ocr_backend_dispatches_llm_vision_and_openai_vision_alias() -> N
 def test_create_ocr_backend_llm_vision_requires_endpoint() -> None:
     with pytest.raises(ConfigurationError, match="ocr_llm_endpoint is required"):
         create_ocr_backend("llm-vision", languages="eng", psm=3)
+
+
+def test_strip_markdown_artifacts_removes_vlm_markup() -> None:
+    from ocr2epub.ocr.llm_vision import strip_markdown_artifacts
+
+    raw = (
+        "<|im_end|>\n"
+        "## 歷史筆記\n"
+        "正文**重點**與<sup>2</sup>腳註。\n"
+        "<|md_start|>高華<<|md_end|>\n"
+        "<hr style=\"border-top: 1px solid black;\"/>\n"
+        "**·40·**\n"
+        "3 * 4 = 12 保留單星號\n"
+        "```\n"
+    )
+    cleaned = strip_markdown_artifacts(raw)
+    assert cleaned.splitlines() == [
+        "歷史筆記",
+        "正文重點與2腳註。",
+        "高華",
+        "·40·",
+        "3 * 4 = 12 保留單星號",
+    ]

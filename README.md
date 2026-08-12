@@ -1,8 +1,10 @@
 # ocr2epub
 
-`ocr2epub` is an offline-first Python 3.11+ command-line converter for turning PDF books into reflowable EPUB 3 publications. Embedded or OCR text is emitted as real, selectable XHTML characters. Full-page scans are not copied into ordinary body pages: only covers, substantial independently placed illustrations, and necessary no-text fallbacks are retained as images.
+`ocr2epub` is a Python 3.11+ converter (CLI + Streamlit UI) for turning PDF books into reflowable EPUB 3 publications. Embedded or OCR text is emitted as real, selectable XHTML characters. Full-page scans are not copied into ordinary body pages: only covers, substantial independently placed illustrations, and necessary no-text fallbacks are retained as images.
 
-The converter supports both PDFs with usable embedded OCR text and image-only scans. Embedded text is scored page by page. Only pages that are empty, malformed, low quality, or missing coordinate words fall back to a real local Tesseract OCR backend.
+For scanned books the recommended OCR engine is **LLM vision OCR** (`--ocr-backend llm-vision`): DeepSeek-OCR-2 (via Novita or local vLLM), Claude, GPT-4o, or Gemini transcribe each page image with far higher accuracy than traditional local OCR, and table regions found by the CPU layout detector are extracted as structured Markdown tables. The Streamlit UI defaults to this engine. A fully offline Tesseract backend remains available as the fallback engine when nothing may leave the machine.
+
+The converter supports both PDFs with usable embedded OCR text and image-only scans. Embedded text is scored page by page. Only pages that are empty, malformed, low quality, or missing coordinate words fall back to the configured OCR backend.
 
 ## Core guarantees
 
@@ -109,6 +111,24 @@ Two transports are built in and auto-selected from the endpoint/model:
 The model is auto-selected when omitted (e.g. `api.anthropic.com` → `claude-sonnet-4-5`,
 `api.novita.ai` → `deepseek/deepseek-ocr-2`). Override with `--ocr-llm-model` anytime,
 and force a transport with `--ocr-llm-provider openai|anthropic` (default `auto`).
+
+Local DeepSeek-OCR via Ollama (easiest fully-local setup: no API key, no GPU required,
+content never leaves the machine). Install [Ollama](https://ollama.com) 0.13.0+, pull the
+model once, then convert:
+
+```bash
+winget install Ollama.Ollama   # or download from ollama.com
+ollama pull deepseek-ocr:3b
+ocr2epub convert input.pdf output.epub \
+  --ocr-backend llm-vision \
+  --ocr-llm-endpoint http://127.0.0.1:11434/v1/chat/completions \
+  --ocr-llm-model deepseek-ocr:3b \
+  --force-ocr \
+  --language zh-Hant
+```
+
+Ollama uses the GPU when one is available and falls back to pure CPU otherwise. This is
+also the default preset in the Streamlit UI (`本地 Ollama · DeepSeek-OCR`).
 
 Local DeepSeek-OCR-2 via vLLM (privacy-preserving, no API key, best reading order):
 

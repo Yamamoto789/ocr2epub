@@ -13,6 +13,24 @@ and `--ocr-backend tesseract` (the defaults) reproduce the previous behavior.
 
 ### Added
 
+- **LLM-first Streamlit UI**: the OCR engine choice (LLM OCR vs 本機 Tesseract) is
+  now a top-level control, defaulting to LLM OCR with connection presets
+  (DeepSeek-OCR via Novita, OpenAI, Anthropic Claude, Google Gemini, local
+  vLLM/custom). Engine and layout-detection settings moved out of the `st.form`
+  so they react immediately (the old in-form checkbox never expanded its
+  settings until a rerun). Layout detection defaults to on in LLM mode.
+  Tesseract-only options (PSM) are hidden in LLM mode.
+- **Local Ollama preset**: the UI's default LLM preset is now
+  `本地 Ollama · DeepSeek-OCR`（`http://127.0.0.1:11434/v1/chat/completions` +
+  `deepseek-ocr:3b`）— fully local, no API key, GPU-accelerated when available.
+  README documents the `winget install Ollama.Ollama` + `ollama pull deepseek-ocr:3b`
+  setup. Verified end-to-end on real scanned zh-Hant book pages (~8 s/page on a
+  GTX 1080).
+- **Markdown artifact stripping** (`strip_markdown_artifacts` in
+  `ocr/llm_vision.py`): OCR-tuned VLMs (DeepSeek-OCR especially) emit `#`
+  headings, `**bold**`, `<sup>`/`<hr>` markup even when prompted for plain text;
+  the page-transcription path now strips unambiguous markup before word-box
+  synthesis (the table path keeps raw Markdown by design).
 - **LLM vision OCR backend** (`ocr/llm/`): pluggable `LLMOCRProvider`
   interface with built-in `OpenAICompatibleProvider` (DeepSeek-OCR-2 via Novita or
   local vLLM, OpenAI, Gemini-compat, OpenRouter) and `AnthropicProvider`

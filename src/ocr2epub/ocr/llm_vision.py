@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,6 +34,37 @@ TABLE_PROMPT = (
     "by a separator row (|---|...). Output ONLY the Markdown table, no explanation, no code "
     "fence, no surrounding text. If the image is not a table, output an empty line."
 )
+
+
+_HEADING_PREFIX = re.compile(r"^#{1,6}\s+")
+_SPECIAL_TOKEN = re.compile(r"<?<\|[^|<>]{1,48}\|>")
+_PAIRED_EMPHASIS = re.compile(r"\*\*(.+?)\*\*|__(.+?)__")
+_INLINE_TAGS = re.compile(r"</?(?:sup|sub|b|i|u|em|strong|span)(?:\s[^<>]*)?>", re.IGNORECASE)
+_STANDALONE_ARTIFACT = re.compile(r"^(?:```.*|<hr\b[^<>]*/?>|</?(?:html|body|div)[^<>]*>)$")
+
+
+def strip_markdown_artifacts(text: str) -> str:
+    """Remove markdown/HTML markup that OCR-tuned VLMs emit even when asked for plain text.
+
+    DeepSeek-OCR in particular wraps headings in ``#``, bold runs in ``**``, footnote
+    markers in ``<sup>`` and separators in ``<hr>`` regardless of the prompt. Only
+    unambiguous markup is removed; literal characters that could be page content
+    (single asterisks, pipes in tables) are left untouched.
+    """
+
+    lines: list[str] = []
+    for line in text.splitlines():
+        line = _SPECIAL_TOKEN.sub("", line)
+        stripped = line.strip()
+        if _STANDALONE_ARTIFACT.fullmatch(stripped):
+            continue
+        if not stripped and not lines:
+            continue
+        line = _HEADING_PREFIX.sub("", line)
+        line = _PAIRED_EMPHASIS.sub(lambda m: m.group(1) or m.group(2), line)
+        line = _INLINE_TAGS.sub("", line)
+        lines.append(line)
+    return "\n".join(lines)
 
 
 class LLMVisionOCRBackend(OCRBackend):
@@ -157,7 +189,7 @@ class LLMVisionOCRBackend(OCRBackend):
             endpoint=self.endpoint,
         )
         result = self._provider.transcribe(request)
-        text = result.text
+        text = strip_markdown_artifacts(result.text)
         words = text_to_word_boxes(
             text,
             page_width=page_width,
