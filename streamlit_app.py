@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import time
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +77,15 @@ LLM_PRESETS: dict[str, dict[str, str]] = {
         "allowed_hosts": "",
     },
 }
+
+
+def _format_duration(seconds: float) -> str:
+    seconds = max(0, int(round(seconds)))
+    if seconds >= 3600:
+        return f"{seconds // 3600} 小時 {seconds % 3600 // 60} 分"
+    if seconds >= 60:
+        return f"{seconds // 60} 分 {seconds % 60} 秒"
+    return f"{seconds} 秒"
 
 
 def _language_settings(label: str) -> tuple[str, str]:
@@ -421,21 +431,28 @@ if sample_submitted or full_submitted:
         else:
             status.write(f"OCR：Tesseract {ocr_languages}，{ocr_dpi} DPI，PSM {tesseract_psm}。")
 
-        progress_state = {"last_bucket": -1}
+        progress_state = {"last_bucket": -1, "started_at": time.monotonic()}
 
         def update_progress(event: dict[str, Any]) -> None:
             ordinal = int(event["ordinal"])
             total = int(event["selected_count"])
             fraction = ordinal / total
+            elapsed = time.monotonic() - progress_state["started_at"]
+            eta_text = ""
+            if ordinal >= 1 and ordinal < total:
+                remaining = (elapsed / ordinal) * (total - ordinal)
+                eta_text = f" · 預計剩餘 {_format_duration(remaining)}"
+            elif ordinal >= total:
+                eta_text = f" · 共耗時 {_format_duration(elapsed)}"
             progress_bar.progress(
                 fraction,
-                text=f"第 {ordinal}/{total} 頁 · PDF 頁 {event['page_number']}",
+                text=f"第 {ordinal}/{total} 頁 · PDF 頁 {event['page_number']}{eta_text}",
             )
             bucket = int(fraction * 20)
             if bucket != progress_state["last_bucket"]:
                 status.write(
                     f"{fraction:.0%} · PDF 頁 {event['page_number']} · "
-                    f"文字來源 {event['source']}"
+                    f"文字來源 {event['source']}{eta_text}"
                 )
                 progress_state["last_bucket"] = bucket
 

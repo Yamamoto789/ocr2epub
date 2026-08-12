@@ -13,6 +13,9 @@ and `--ocr-backend tesseract` (the defaults) reproduce the previous behavior.
 
 ### Added
 
+- **Conversion ETA**: the UI progress bar and status log now show an estimated
+  time remaining, computed from the running average of already-processed pages
+  (`預計剩餘 X 分 X 秒`), plus total elapsed time on completion.
 - **LLM-first Streamlit UI**: the OCR engine choice (LLM OCR vs 本機 Tesseract) is
   now a top-level control, defaulting to LLM OCR with connection presets
   (DeepSeek-OCR via Novita, OpenAI, Anthropic Claude, Google Gemini, local
