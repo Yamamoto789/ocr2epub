@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 from typing import Any
 
@@ -234,7 +235,18 @@ else:
     ocr_llm_max_concurrency = 4
 
 with st.expander("版面偵測（本機 CPU，找表格/示意圖）", icon=":material/space_dashboard:"):
-    layout_enabled = st.checkbox("啟用版面偵測", value=llm_enabled, key="layout_enabled")
+    layout_available = importlib.util.find_spec("paddleocr") is not None
+    if not layout_available:
+        st.info(
+            "未安裝版面偵測依賴。安裝後可自動抽取表格與插圖：`python -m pip install \".[layout]\"`",
+            icon=":material/info:",
+        )
+    layout_enabled = st.checkbox(
+        "啟用版面偵測",
+        value=llm_enabled and layout_available,
+        key="layout_enabled",
+        disabled=not layout_available,
+    )
     if layout_enabled:
         layout_cols = st.columns(2)
         with layout_cols[0]:
