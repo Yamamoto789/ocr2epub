@@ -185,7 +185,7 @@ with st.form("conversion_settings"):
                 ["自動", "只用 PDF 書籤", "不建立章節目錄"],
             )
 
-    with st.expander("LLM 與版面偵測（選用）", icon=":material/ai"):
+    with st.expander("LLM 與版面偵測（選用）", icon=":material/auto_awesome:"):
         st.caption(
             "預設為離線 Tesseract。啟用 LLM OCR 或版面偵測會改變隱私邊界：LLM OCR 會把頁面"
             "圖片上傳到你指定的 API；版面偵測在本機 CPU 執行，不上傳內容。"
