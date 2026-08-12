@@ -1,5 +1,7 @@
 # ocr2epub
 
+[繁體中文說明 → README.zh-Hant.md](README.zh-Hant.md)
+
 `ocr2epub` is a Python 3.11+ converter (CLI + Streamlit UI) for turning PDF books into reflowable EPUB 3 publications. Embedded or OCR text is emitted as real, selectable XHTML characters. Full-page scans are not copied into ordinary body pages: only covers, substantial independently placed illustrations, and necessary no-text fallbacks are retained as images.
 
 For scanned books the recommended OCR engine is **LLM vision OCR** (`--ocr-backend llm-vision`): DeepSeek-OCR-2 (via Novita or local vLLM), Claude, GPT-4o, or Gemini transcribe each page image with far higher accuracy than traditional local OCR, and table regions found by the CPU layout detector are extracted as structured Markdown tables. The Streamlit UI defaults to this engine. A fully offline Tesseract backend remains available as the fallback engine when nothing may leave the machine.
@@ -392,8 +394,7 @@ epubcheck output.epub
 
 ## Known limits
 
-- Tesseract is the only implemented OCR backend, although the backend interface is pluggable.
-- A second `llm-vision` OCR backend drives any LLM vision endpoint through a pluggable,
+- The `llm-vision` OCR backend drives any LLM vision endpoint through a pluggable,
   auto-selected provider: OpenAI-compatible (DeepSeek-OCR via Novita or local vLLM,
   OpenAI, Gemini-compat, OpenRouter) or Anthropic Claude. It returns text without
   per-word coordinates, so coordinate-precise features (margin-line removal by position,
