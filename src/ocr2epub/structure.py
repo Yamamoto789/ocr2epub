@@ -127,7 +127,11 @@ def remove_running_text(
     removed_counts: list[int] = []
     page_removed_signatures: list[tuple[str, ...]] = []
     for page, candidates in zip(pages, line_signatures, strict=True):
-        removed_orders: set[int] = set()
+        # Identify removed words by (block, line, order): ``order`` alone is only
+        # unique page-wide for Tesseract TSV words, while synthesized LLM word
+        # boxes restart ``order`` on every line — filtering by bare order would
+        # wipe same-ordered words from every other line of the page.
+        removed_keys: set[tuple[int, int, int]] = set()
         matched: list[str] = []
         for line, signature in candidates:
             zone = signature.split(":", 1)[0]
@@ -136,9 +140,13 @@ def remove_running_text(
                 zone=zone,
             ):
                 continue
-            removed_orders.update(word.order for word in line.words)
+            removed_keys.update((word.block, word.line, word.order) for word in line.words)
             matched.append(signature)
-        words = tuple(word for word in page.text.words if word.order not in removed_orders)
+        words = tuple(
+            word
+            for word in page.text.words
+            if (word.block, word.line, word.order) not in removed_keys
+        )
         text = _text_from_words(words)
         filtered_pages.append(
             PageText(

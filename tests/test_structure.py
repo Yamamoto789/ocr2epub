@@ -249,3 +249,32 @@ def test_auto_toc_returns_empty_for_low_confidence_body_text() -> None:
     bookmarks, candidates = detect_toc_candidates([page], confidence_threshold=0.68)
     assert bookmarks == []
     assert candidates == []
+
+
+def test_margin_removal_keys_on_block_line_order_not_bare_order() -> None:
+    """LLM-synthesized word boxes restart ``order`` per line; removing a margin
+    line must not wipe same-ordered words from every other line of the page."""
+
+    def page_with_llm_style_orders(page_number: int) -> PageStructureInput:
+        words = (
+            # Header line (top margin zone), orders restart at 1.
+            _word("· 40 ·", x0=250, y0=10, x1=350, y1=24, line=1, order=1),
+            # Body lines with the same per-line order values.
+            _word("正文", x0=40, y0=300, x1=90, y1=320, line=2, order=1),
+            _word("第一句", x0=95, y0=300, x1=170, y1=320, line=2, order=2),
+            _word("正文", x0=40, y0=340, x1=90, y1=360, line=3, order=1),
+            _word("第二句", x0=95, y0=340, x1=170, y1=360, line=3, order=2),
+        )
+        return _page(page_number, words)
+
+    pages = [page_with_llm_style_orders(number) for number in (1, 2, 3, 4)]
+    result = remove_running_text(
+        pages,
+        header_ratio=0.08,
+        footer_ratio=0.08,
+        minimum_pages=3,
+        minimum_fraction=0.002,
+    )
+    for filtered, removed in zip(result.pages, result.removed_counts, strict=True):
+        assert removed == 1  # only the header line itself
+        assert [word.text for word in filtered.words] == ["正文", "第一句", "正文", "第二句"]
