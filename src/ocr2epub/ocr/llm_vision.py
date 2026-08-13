@@ -39,8 +39,11 @@ TABLE_PROMPT = (
 _HEADING_PREFIX = re.compile(r"^#{1,6}\s+")
 _SPECIAL_TOKEN = re.compile(
     # Full special tokens, then unpaired fragments the model truncated mid-token.
-    r"<?<\|[^|<>]{1,48}\|>|<seg_\d+>|</?[a-z_]{2,32}>|<\|[a-z_]{0,32}|\|>"
+    r"<?<\|[^|<>]{1,48}\|>|<seg_\d+>|</?[a-z_]{2,32}\s*/?>|<\|[a-z_]{0,32}|\|>"
 )
+
+# Line breaks the model emits as HTML instead of newlines, in raw or escaped form.
+_LINE_BREAK_TAG = re.compile(r"(?:(?:&lt;|<)\s*br\s*/?\s*(?:&gt;|>)\s*)+", re.IGNORECASE)
 
 # DeepSeek-OCR is trained on short task prompts; generic instruction prompts make it
 # occasionally slip into chat mode (emitting role labels and conversational replies).
@@ -65,6 +68,9 @@ def strip_markdown_artifacts(text: str) -> str:
     (single asterisks, pipes in tables) are left untouched.
     """
 
+    # ``<br/>`` carries real structure, so it becomes a newline rather than being
+    # dropped; escaped forms appear when the model echoes already-escaped markup.
+    text = _LINE_BREAK_TAG.sub("\n", text)
     lines: list[str] = []
     for line in text.splitlines():
         line = _SPECIAL_TOKEN.sub("", line)
@@ -87,9 +93,42 @@ _ROLE_LABEL_NOISE = re.compile(r"[^\w㐀-鿿]+")
 # punctuation/ascii-token junk up to the first CJK character or space.
 _ROLE_LABEL_PREFIX = re.compile(
     r"^\s*(?:system|assistant|user|用户|用戶|系统|系統)"
-    r"[|:：<>\[\]{}]+[a-z_<>|\[\]{}]*",
+    r"(?:[|:：<>\[\]{}]+[a-z_<>|\[\]{}]*)?",
     re.IGNORECASE,
 )
+
+# Chat-template debris the model prepends before the real page text: role labels,
+# separator punctuation, machine timestamps, UUIDs, attribute fragments, and the
+# bare words the template uses around content. Applied only at the page head.
+_LEADING_DEBRIS = re.compile(
+    r"^\s*(?:"
+    r"(?:system|assistant|user|用户|用戶|系统|系統)"
+    r"|(?:name\s*=\s*(?:&quot;|[\"'])[a-z_]*(?:&quot;|[\"']))"
+    r"|(?:&lt;|&gt;|[|<>\[\]{}\"'/=])"
+    r"|(?:\d{4}[-/]\d{2}[-/]\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?Z?)?)"
+    r"|(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+    r"|(?:[於于]\s*)|(?:創建|创建)"
+    r"|(?:\btext\b|\bcontent\b|\bsh\b)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _strip_leading_template_debris(text: str) -> str:
+    """Peel chat-template fragments off the head of a transcription.
+
+    Debris arrives in many shapes (``|用户| 2024-03-28T06:10:02Z <uuid>``,
+    ``name="user">系统用户``, ``text system``), so instead of matching each
+    variant it is peeled token by token until real content appears. Bounded so a
+    page that is nothing but debris cannot loop.
+    """
+
+    for _ in range(64):
+        match = _LEADING_DEBRIS.match(text)
+        if match is None or match.end() == 0:
+            break
+        text = text[match.end() :]
+    return text.lstrip()
 
 
 def _drop_leading_role_labels(lines: list[str]) -> list[str]:
@@ -226,7 +265,7 @@ def sanitize_transcription(text: str) -> str:
     stripped = strip_markdown_artifacts(text)
     lines = _drop_leading_role_labels(stripped.splitlines())
     lines = _collapse_repetition(lines)
-    return "\n".join(lines)
+    return _strip_leading_template_debris("\n".join(lines))
 
 
 class LLMVisionOCRBackend(OCRBackend):

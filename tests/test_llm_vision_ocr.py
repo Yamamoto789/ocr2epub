@@ -367,3 +367,48 @@ def test_looks_like_chat_hallucination() -> None:
     # genuine dialogue in the book must not trip the detector
     assert not looks_like_chat_hallucination("面對彭真的指問，江渭清回答：「有右派啊！不過我還沒有發現。」")
     assert not looks_like_chat_hallucination("外事文務的總理各國事務衙門。繼之，由鎮壓太平天國起義而崛起的曾國藩")
+
+
+def test_sanitizer_converts_html_line_breaks_and_self_closing_tags() -> None:
+    from ocr2epub.ocr.llm_vision import sanitize_transcription
+
+    raw = (
+        "「內患」——蔣認為是共產黨。<br/>蔣開出的藥方還是：振興中國固有文化。<br/><br/>"
+        "對日本：<br />抵抗到底。\n"
+        "劉劍被開除黨籍，&lt;br/&gt;貶為安順師範學校的校長。\n"
+    )
+    cleaned = sanitize_transcription(raw)
+    assert "<br" not in cleaned and "&lt;br" not in cleaned
+    assert cleaned.splitlines() == [
+        "「內患」——蔣認為是共產黨。",
+        "蔣開出的藥方還是：振興中國固有文化。",
+        "對日本：",
+        "抵抗到底。",
+        "劉劍被開除黨籍，",
+        "貶為安順師範學校的校長。",
+    ]
+
+
+def test_role_label_glued_to_content_is_stripped_only_at_page_start() -> None:
+    from ocr2epub.ocr.llm_vision import sanitize_transcription
+
+    assert sanitize_transcription("用户外是日本，「內患」——蔣認為是共產黨。").startswith("外是日本")
+    assert sanitize_transcription("system第一行\n第二行").splitlines() == ["第一行", "第二行"]
+    # A later line that merely starts with the same characters is left alone.
+    assert sanitize_transcription("正文開始。\n系統性的改革方案").splitlines()[1] == "系統性的改革方案"
+
+
+def test_leading_template_debris_variants_are_peeled() -> None:
+    from ocr2epub.ocr.llm_vision import sanitize_transcription
+
+    cases = [
+        ("|用户| 2024-03-28T06:10:02Z e6b7f9a8-fc3d-11ed-b123-0242ac120002 正文開始。", "正文開始。"),
+        ("|用户于2024/04/29 10:57:00创建為了適應戰略大轉移", "為了適應戰略大轉移"),
+        ('name=&quot;user&quot;&gt;系统用户&lt;sh name=&quot;user&quot;&gt;凡被毛欽定', "凡被毛欽定"),
+        ("text system掃，托身體有病", "掃，托身體有病"),
+        ("系统用户系统凡被毛欽定為「壞人」的幹部", "凡被毛欽定為「壞人」的幹部"),
+    ]
+    for raw, expected_head in cases:
+        assert sanitize_transcription(raw).startswith(expected_head), raw
+    # Body text that merely contains these words is untouched.
+    assert sanitize_transcription("蔣開出的藥方還是：振興中國固有文化。").startswith("蔣開出")
