@@ -116,9 +116,12 @@ python -m streamlit run streamlit_app.py
 瀏覽器打開 `http://127.0.0.1:8501` 後：
 
 1. 上傳 PDF 或填寫本機路徑。
-2. OCR 引擎預設就是「LLM OCR（推薦）」，服務預設「本地 Ollama · DeepSeek-OCR（免費離線）」，不需要改任何設定、不需要 API key。也可切換到 Novita / OpenAI / Claude / Gemini 雲端預設（需在啟動 UI 前設定對應的 API key 環境變數），或完全離線的 Tesseract。
-3. 先點「執行抽樣測試」（預設只轉第 1–5 頁）確認效果，再點「轉換完整書籍」。
-4. 轉換完成後直接下載 EPUB、QA 報告與驗收報告；疑似 OCR 錯字會列在頁面下方。
+2. OCR 引擎預設「本機 DeepSeek-OCR」（經 Ollama 執行，免費、不需要 API key、內容不離開電腦）。另兩個選項是「雲端 DeepSeek-OCR」（Novita，快得多，需先設定 `NOVITA_API_KEY` 環境變數）與「離線 Tesseract」。
+3. 其餘設定通常不用動。要接其他服務（OpenAI、Claude、Gemini、本地 vLLM）時，在「進階設定」裡改 endpoint 與模型即可；書名、作者、解析度、圖片品質、目錄來源、版面偵測也都在那裡。
+4. 先點「執行抽樣測試」（預設只轉第 1–5 頁）確認效果，再點「轉換完整書籍」。轉換過程會顯示進度與預計剩餘時間。
+5. 完成後直接下載 EPUB、QA 報告與驗收報告；疑似 OCR 錯字會列在頁面下方。
+
+按鈕下方永遠有一行說明頁面圖片的去向：本機執行時顯示內容不離開這台電腦，雲端時顯示實際上傳的主機名稱。
 
 UI 工作檔案隔離在 `tmp/ui-jobs`，只綁定 localhost，停用 Streamlit 遙測，LLM「審閱」保持關閉；選擇本地 Ollama 時書籍內容完全不離開本機，選擇雲端服務時頁面圖片只會送往你指定的那一個 endpoint。
 

@@ -240,10 +240,9 @@ text, formulas, and captions flow through the existing text pipeline.
 up to `--ocr-llm-max-concurrency` (default 4) concurrent requests, so a page
 with many tables finishes in one round-trip instead of serially.
 
-**Streamlit UI:** the local app exposes the same options under "LLM 與版面偵測（選用）"
-— enable LLM OCR (endpoint/model/API-key host/concurrency) and/or CPU layout
-detection (model/threshold/retain-tables), with a cloud-upload warning when LLM
-OCR is on. The UI keeps LLM *review* off; only the LLM *OCR backend* is opt-in.
+**Streamlit UI:** layout detection is on by default in LLM mode and can be
+toggled under 進階設定. It is disabled automatically when the `[layout]` extra
+is not installed.
 
 ## Local UI
 
@@ -254,11 +253,19 @@ python -m pip install ".[ui]"
 python -m streamlit run streamlit_app.py
 ```
 
-The app opens at `http://127.0.0.1:8501`. It supports PDF upload or a local PDF
-path, Traditional Chinese, Simplified Chinese, mixed Chinese, and English OCR
-profiles, representative-page smoke runs, full-book conversion, live
-page-level progress, deterministic refinement, contract validation, suspicious
-OCR-symbol reporting, and downloads for the EPUB, QA JSON, and acceptance JSON.
+The app opens at `http://127.0.0.1:8501`. The main screen carries only what a
+conversion needs — PDF source (upload or local path), OCR engine (本機
+DeepSeek-OCR via Ollama, 雲端 DeepSeek-OCR via Novita, or 離線 Tesseract),
+output name, language, sample pages, and resume — with metadata, endpoint/model
+overrides, DPI, image profile, TOC source, layout detection, and running-text
+removal under a single 進階設定 expander. Any provider the library supports is
+reachable by overriding endpoint and model there.
+
+Runs report live page-level progress with an estimated time remaining, then
+deterministic refinement, contract validation, suspicious OCR-symbol reporting,
+and downloads for the EPUB, QA JSON, and acceptance JSON. A line under the
+buttons always states where page images go: local-only, or the named upload
+host.
 
 UI jobs are isolated under `tmp/ui-jobs`. The app binds only to localhost,
 disables Streamlit usage telemetry, keeps LLM review disabled, and never sends
