@@ -352,6 +352,20 @@ def sanitize_transcription(text: str) -> str:
     return collapse_page_self_duplication(joined)
 
 
+def uses_system_policy(model: str | None) -> bool:
+    """Whether a system message should accompany the image for this model.
+
+    General instruction-following VLMs (Claude, GPT-4o, Gemini) get the
+    prompt-injection policy: they will otherwise obey instructions printed in a
+    scanned page. DeepSeek-OCR is not instruction-following in that sense - it is
+    a transcription model, and the policy text measurably breaks it: on dense
+    pages it responds with chat-template fragments and repetition loops instead
+    of the page. Sending no system message is both safe and correct there.
+    """
+
+    return not (model and "deepseek-ocr" in model.lower())
+
+
 def resolve_prompt(*, model: str | None, prompt: str | None) -> str:
     """Return the transcription prompt actually sent for a model.
 
@@ -446,7 +460,10 @@ class LLMVisionOCRBackend(OCRBackend):
         resolved_model = resolve_model(
             provider=provider_name, model=self.model, endpoint=self.endpoint
         )
-        provider = create_llm_provider(provider_name, system_policy=SYSTEM_POLICY)
+        provider = create_llm_provider(
+            provider_name,
+            system_policy=SYSTEM_POLICY if uses_system_policy(resolved_model) else "",
+        )
         self._resolved_provider = provider_name
         self._resolved_model = resolved_model
         self._provider = provider

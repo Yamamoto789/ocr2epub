@@ -20,6 +20,12 @@ from ocr2epub.ocr.llm_vision import LLMVisionOCRBackend
 urllib_request_type = Any
 
 
+def _user_message(body: dict[str, Any]) -> dict[str, Any]:
+    """The user turn, wherever it sits: OCR-specialist models get no system turn."""
+
+    return next(message for message in body["messages"] if message["role"] == "user")
+
+
 def test_text_to_word_boxes_splits_cjk_and_groups_lines() -> None:
     text = "你好 world\n第二行"
     words = text_to_word_boxes(text, page_width=100.0, page_height=200.0)
@@ -154,7 +160,7 @@ def test_llm_vision_recognize_auto_selects_openai_and_synthesizes_boxes(
     assert len(page_text.words) == 7  # 5 CJK + 2 Latin tokens
     body = json.loads(opener.last_request.data.decode("utf-8"))  # type: ignore[union-attr]
     assert body["model"] == "deepseek-ai/DeepSeek-OCR-2"
-    assert body["messages"][1]["content"][1]["image_url"]["url"].startswith(
+    assert _user_message(body)["content"][1]["image_url"]["url"].startswith(
         "data:image/png;base64,"
     )
     assert backend.version() == "llm-vision:openai:deepseek-ai/DeepSeek-OCR-2"
@@ -183,8 +189,8 @@ def test_llm_vision_recognize_uses_anthropic_messages_shape_for_claude(
     assert headers["anthropic-version"] == "2023-06-01"
     body = json.loads(req.data.decode("utf-8"))  # type: ignore[union-attr]
     assert body["model"] == "claude-sonnet-4-5"
-    assert body["messages"][0]["content"][1]["type"] == "image"
-    assert body["messages"][0]["content"][1]["source"]["type"] == "base64"
+    assert _user_message(body)["content"][1]["type"] == "image"
+    assert _user_message(body)["content"][1]["source"]["type"] == "base64"
     assert backend.version() == "llm-vision:anthropic:claude-sonnet-4-5"
 
 
@@ -466,3 +472,31 @@ def test_self_duplication_collapse_refuses_destructive_cuts() -> None:
     # a sliver of real text followed by a long unrelated tail is left intact
     sliver = "短短一句。" + "完全不同的另一段內容，不構成重複。" * 20
     assert collapse_page_self_duplication(sliver) == sliver
+
+
+def test_system_policy_is_omitted_only_for_ocr_specialist_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ocr2epub.ocr.llm_vision import uses_system_policy
+
+    assert uses_system_policy("claude-sonnet-4-5")
+    assert uses_system_policy("gpt-4o-mini")
+    assert not uses_system_policy("deepseek-ocr:3b")
+    assert not uses_system_policy("deepseek/deepseek-OCR-2")
+
+    image = tmp_path / "page.png"
+    _make_image(image)
+
+    opener = _patch_opener(monkeypatch, {"choices": [{"message": {"content": "文字"}}]})
+    LLMVisionOCRBackend(
+        endpoint="http://127.0.0.1:11434/v1/chat/completions", model="deepseek-ocr:3b"
+    ).recognize(image, page_width=100.0, page_height=200.0)
+    body = json.loads(opener.last_request.data.decode("utf-8"))  # type: ignore[union-attr]
+    assert [m["role"] for m in body["messages"]] == ["user"]
+
+    opener = _patch_opener(monkeypatch, {"choices": [{"message": {"content": "text"}}]})
+    LLMVisionOCRBackend(
+        endpoint="http://127.0.0.1:8000/v1/chat/completions", model="qwen2.5-vl"
+    ).recognize(image, page_width=100.0, page_height=200.0)
+    body = json.loads(opener.last_request.data.decode("utf-8"))  # type: ignore[union-attr]
+    assert [m["role"] for m in body["messages"]] == ["system", "user"]

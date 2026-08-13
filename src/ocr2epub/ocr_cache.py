@@ -20,6 +20,14 @@ def _effective_prompt(config: Any) -> str | None:
     return resolve_prompt(model=config.ocr_llm_model, prompt=config.ocr_llm_prompt)
 
 
+def _uses_system_policy(config: Any) -> bool | None:
+    if config.ocr_backend not in {"llm-vision", "openai-vision"}:
+        return None
+    from .ocr.llm_vision import uses_system_policy
+
+    return uses_system_policy(config.ocr_llm_model)
+
+
 def cache_fingerprint(*, input_sha256: str, config: Any) -> str:
     """Derive a stable fingerprint for one (input PDF, OCR configuration) pair.
 
@@ -44,6 +52,7 @@ def cache_fingerprint(*, input_sha256: str, config: Any) -> str:
         # invalidate cached pages transcribed under the previous prompt.
         "ocr_llm_prompt": config.ocr_llm_prompt,
         "ocr_llm_effective_prompt": _effective_prompt(config),
+        "ocr_llm_system_policy": _uses_system_policy(config),
         "ocr_llm_detail": config.ocr_llm_detail,
         "ocr_llm_max_image_edge": config.ocr_llm_max_image_edge,
     }

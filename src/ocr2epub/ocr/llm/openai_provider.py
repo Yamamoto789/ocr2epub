@@ -47,12 +47,15 @@ class OpenAICompatibleProvider(LLMOCRProvider):
         return "openai"
 
     def transcribe(self, request: LLMOCRRequest) -> LLMOCRResult:
+        messages: list[dict[str, Any]] = []
+        if self.system_policy:
+            messages.append({"role": "system", "content": self.system_policy})
         body = {
             "model": request.model,
             "temperature": 0,
             "max_tokens": request.max_tokens,
-            "messages": [
-                {"role": "system", "content": self.system_policy},
+            "messages": messages
+            + [
                 {
                     "role": "user",
                     "content": [

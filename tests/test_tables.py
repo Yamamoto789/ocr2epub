@@ -10,6 +10,13 @@ from ocr2epub.epub import EpubTableEntry, _table_xhtml
 from ocr2epub.ocr.llm_vision import LLMVisionOCRBackend
 from ocr2epub.tables import parse_markdown_table, to_epub_table
 
+
+def _user_message(body: dict[str, Any]) -> dict[str, Any]:
+    """The user turn, wherever it sits: OCR-specialist models get no system turn."""
+
+    return next(message for message in body["messages"] if message["role"] == "user")
+
+
 urllib_request_type = Any
 
 
@@ -144,4 +151,4 @@ def test_transcribe_text_uses_custom_prompt_and_returns_raw(
     assert raw == table_md
     body = json.loads(opener.last_request.data.decode("utf-8"))  # type: ignore[union-attr]
     # The custom prompt is sent as the user text content, not the default OCR prompt.
-    assert body["messages"][1]["content"][0]["text"] == "transcribe as markdown table"
+    assert _user_message(body)["content"][0]["text"] == "transcribe as markdown table"
