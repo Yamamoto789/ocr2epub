@@ -27,6 +27,7 @@ from .llm import review_flagged_pages
 from .models import PageImageAsset, PageReport, PageText, QAReport, QualityAssessment, WordBox
 from .ocr import OCRBackend, create_ocr_backend
 from .ocr.llm_vision import TABLE_PROMPT, LLMVisionOCRBackend
+from .ocr_cache import OCRResultCache, cache_fingerprint
 from .pdf import PDFSource
 from .quality import assess_text, choose_text
 from .structure import (
@@ -232,6 +233,12 @@ def convert_pdf(
     qa_path.parent.mkdir(parents=True, exist_ok=True)
 
     input_sha256 = sha256_file(input_pdf)
+    ocr_cache: OCRResultCache | None = None
+    if config.ocr_cache_dir:
+        ocr_cache = OCRResultCache(
+            Path(config.ocr_cache_dir).expanduser(),
+            fingerprint=cache_fingerprint(input_sha256=input_sha256, config=config),
+        )
     debug = DebugRecorder(
         config.debug_directory,
         input_pdf=input_pdf,
@@ -364,36 +371,47 @@ def convert_pdf(
                         elif config.disable_ocr:
                             fallback_reason = "ocr_disabled"
                         else:
-                            if backend is None:
-                                backend = create_ocr_backend(
-                                    config.ocr_backend,
-                                    languages=config.ocr_languages,
-                                    psm=config.tesseract_psm,
-                                    llm_endpoint=config.ocr_llm_endpoint,
-                                    llm_model=config.ocr_llm_model,
-                                    llm_provider=config.ocr_llm_provider,
-                                    llm_api_key_env=config.ocr_llm_api_key_env,
-                                    llm_allowed_hosts=config.ocr_llm_allowed_hosts,
-                                    llm_prompt=config.ocr_llm_prompt,
-                                    llm_detail=config.ocr_llm_detail,
-                                    llm_max_output_tokens=config.ocr_llm_max_output_tokens,
-                                    llm_timeout_seconds=config.ocr_llm_timeout_seconds,
-                                    llm_confidence=config.ocr_llm_confidence,
-                                    llm_max_image_edge=config.ocr_llm_max_image_edge,
-                                )
-                                backend_info = backend.check()
                             attempted_ocr = True
-                            ocr_image = ocr_directory / f"page-{page_number:06d}.png"
-                            source.render_ocr_image(page_number, ocr_image, dpi=config.ocr_dpi)
-                            try:
-                                ocr_text = backend.recognize(
-                                    ocr_image,
-                                    page_width=width,
-                                    page_height=height,
+                            cached_text = (
+                                ocr_cache.get(page_number) if ocr_cache is not None else None
+                            )
+                            if cached_text is not None:
+                                ocr_text = cached_text
+                                ocr_diagnostics = {"ocr_cache": "hit"}
+                            else:
+                                if backend is None:
+                                    backend = create_ocr_backend(
+                                        config.ocr_backend,
+                                        languages=config.ocr_languages,
+                                        psm=config.tesseract_psm,
+                                        llm_endpoint=config.ocr_llm_endpoint,
+                                        llm_model=config.ocr_llm_model,
+                                        llm_provider=config.ocr_llm_provider,
+                                        llm_api_key_env=config.ocr_llm_api_key_env,
+                                        llm_allowed_hosts=config.ocr_llm_allowed_hosts,
+                                        llm_prompt=config.ocr_llm_prompt,
+                                        llm_detail=config.ocr_llm_detail,
+                                        llm_max_output_tokens=config.ocr_llm_max_output_tokens,
+                                        llm_timeout_seconds=config.ocr_llm_timeout_seconds,
+                                        llm_confidence=config.ocr_llm_confidence,
+                                        llm_max_image_edge=config.ocr_llm_max_image_edge,
+                                    )
+                                    backend_info = backend.check()
+                                ocr_image = ocr_directory / f"page-{page_number:06d}.png"
+                                source.render_ocr_image(
+                                    page_number, ocr_image, dpi=config.ocr_dpi
                                 )
-                                ocr_diagnostics = backend.last_diagnostics()
-                            finally:
-                                ocr_image.unlink(missing_ok=True)
+                                try:
+                                    ocr_text = backend.recognize(
+                                        ocr_image,
+                                        page_width=width,
+                                        page_height=height,
+                                    )
+                                    ocr_diagnostics = backend.last_diagnostics()
+                                finally:
+                                    ocr_image.unlink(missing_ok=True)
+                                if ocr_cache is not None:
+                                    ocr_cache.put(page_number, ocr_text)
                             ocr_quality = assess_text(
                                 ocr_text,
                                 page_width=width,

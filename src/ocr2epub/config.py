@@ -60,6 +60,7 @@ class ConversionConfig:
     ocr_llm_confidence: float | None = None
     ocr_llm_max_image_edge: int = 1568
     ocr_llm_max_concurrency: int = 4
+    ocr_cache_dir: str | None = None
     layout_backend: str = "none"
     layout_model: str = "PicoDet-S_layout_3cls"
     layout_dpi: int = 144
@@ -175,6 +176,8 @@ class ConversionConfig:
                 )
         if self.ocr_llm_max_concurrency < 1 or self.ocr_llm_max_concurrency > 32:
             raise ConfigurationError("ocr_llm_max_concurrency must be between 1 and 32")
+        if self.ocr_cache_dir is not None and not self.ocr_cache_dir.strip():
+            raise ConfigurationError("ocr_cache_dir must be a non-empty path or null")
         if not self.ocr_languages.strip():
             raise ConfigurationError("ocr_languages cannot be empty")
         if self.layout_backend not in {"none", "paddle"}:

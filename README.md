@@ -132,6 +132,12 @@ ocr2epub convert input.pdf output.epub \
 Ollama uses the GPU when one is available and falls back to pure CPU otherwise. This is
 also the default preset in the Streamlit UI (`本地 Ollama · DeepSeek-OCR`).
 
+Long conversions can be made resumable with `--ocr-cache-dir DIR`: every recognized page
+is cached immediately, so rerunning the same command after an interruption skips
+already-recognized pages instead of calling the OCR backend again. The cache key covers
+the input PDF hash and every OCR-affecting setting, and cached runs produce byte-identical
+output. The Streamlit UI enables this by default under `tmp/ocr-cache`.
+
 Local DeepSeek-OCR-2 via vLLM (privacy-preserving, no API key, best reading order):
 
 ```bash

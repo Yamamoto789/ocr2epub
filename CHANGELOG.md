@@ -13,6 +13,13 @@ and `--ocr-backend tesseract` (the defaults) reproduce the previous behavior.
 
 ### Added
 
+- **Resumable conversions (`--ocr-cache-dir`)**: every recognized page is
+  written immediately to a per-page OCR result cache keyed by input SHA-256 +
+  OCR configuration + package version (`ocr_cache.py`). Rerunning after an
+  interruption reuses cached pages without calling the OCR backend (cached
+  pages don't even need the backend online); changing the PDF, model, prompt,
+  or DPI yields a cold cache. Output bytes are identical to an uncached run.
+  Enabled by default in the UI (`tmp/ocr-cache`), opt-in on the CLI.
 - **Conversion ETA**: the UI progress bar and status log now show an estimated
   time remaining, computed from the running average of already-processed pages
   (`預計剩餘 X 分 X 秒`), plus total elapsed time on completion.

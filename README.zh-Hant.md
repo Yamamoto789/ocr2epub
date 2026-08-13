@@ -73,6 +73,8 @@ ocr2epub convert input.pdf output.epub \
 
 QA 報告預設寫在 EPUB 旁邊（`output.qa.json`）。
 
+長時間轉換可加 `--ocr-cache-dir 目錄` 開啟**斷點續轉**：每辨識完一頁立即寫入快取，中斷後重跑同一條命令會直接沿用已辨識的頁面，不再重複呼叫 OCR。快取鍵涵蓋輸入 PDF 雜湊與所有影響辨識的設定，快取命中的輸出與重新辨識逐位元組一致。圖形介面預設開啟此功能（快取放在 `tmp/ocr-cache`）。
+
 先抽幾頁試轉，不必等整本書：
 
 ```bash

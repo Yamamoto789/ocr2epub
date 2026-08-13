@@ -244,6 +244,13 @@ else:
     ocr_llm_allowed_hosts = ""
     ocr_llm_max_concurrency = 4
 
+resume_enabled = st.checkbox(
+    "斷點續轉：快取每頁 OCR 結果，中斷後重跑自動接續（不重複呼叫模型）",
+    value=True,
+    key="ocr_resume",
+    help="結果存在 tmp/ocr-cache；同一本書、同樣 OCR 設定才會命中。換書或改設定會自動重新辨識。",
+)
+
 with st.expander("版面偵測（本機 CPU，找表格/示意圖）", icon=":material/space_dashboard:"):
     layout_available = importlib.util.find_spec("paddleocr") is not None
     if not layout_available:
@@ -410,6 +417,7 @@ if sample_submitted or full_submitted:
             ocr_llm_api_key_env=ocr_llm_api_key_env.strip() or "OPENAI_API_KEY",
             ocr_llm_allowed_hosts=ocr_llm_allowed_hosts.strip(),
             ocr_llm_max_concurrency=ocr_llm_max_concurrency,
+            ocr_cache_dir=str(PROJECT_ROOT / "tmp" / "ocr-cache") if resume_enabled else None,
             layout_backend="paddle" if layout_enabled else "none",
             layout_model=layout_model,
             layout_threshold=layout_threshold,

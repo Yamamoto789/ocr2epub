@@ -110,6 +110,13 @@ def _add_conversion_options(parser: argparse.ArgumentParser) -> None:
         help="Max parallel LLM requests for table extraction (1-32)",
     )
     parser.add_argument(
+        "--ocr-cache-dir",
+        help=(
+            "Directory for the per-page OCR result cache; an interrupted conversion "
+            "resumes from already-recognized pages on rerun"
+        ),
+    )
+    parser.add_argument(
         "--layout-backend",
         choices=("none", "paddle"),
         help="CPU layout detection (PicoDet) to find figure/table regions before OCR",
@@ -284,6 +291,7 @@ def _conversion_overrides(namespace: argparse.Namespace) -> dict[str, Any]:
         "ocr_llm_confidence",
         "ocr_llm_max_image_edge",
         "ocr_llm_max_concurrency",
+        "ocr_cache_dir",
         "layout_backend",
         "layout_model",
         "layout_dpi",
