@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -105,3 +106,34 @@ def test_convert_resumes_from_cache_without_calling_backend(
     converter.convert_pdf(image_only_pdf, second_epub, config=config)
     assert _CountingBackend.calls == 1  # cache hit: backend never invoked again
     assert first_epub.read_bytes() == second_epub.read_bytes()
+
+
+class _HallucinatingBackend(_CountingBackend):
+    """Backend whose diagnostics report that the hallucination guard fired."""
+
+    def recognize(
+        self, image_path: Path, *, page_width: float, page_height: float
+    ) -> PageText:
+        page_text = super().recognize(image_path, page_width=page_width, page_height=page_height)
+        self._diagnostics = {"chat_hallucination": "recovered_on_retry"}
+        return page_text
+
+    def last_diagnostics(self) -> dict[str, object]:
+        return dict(getattr(self, "_diagnostics", {}))
+
+
+def test_hallucination_guard_is_recorded_in_qa(
+    tmp_path: Path, image_only_pdf: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(converter, "create_ocr_backend", lambda *a, **k: _HallucinatingBackend())
+    epub = tmp_path / "guarded.epub"
+    qa = tmp_path / "guarded.qa.json"
+    converter.convert_pdf(
+        image_only_pdf,
+        epub,
+        config=ConversionConfig(force_ocr=True, overwrite=True),
+        qa_report_path=qa,
+    )
+    payload = json.loads(qa.read_text(encoding="utf-8"))
+    anomalies = [a for page in payload["pages"] for a in page["anomalies"]]
+    assert "llm_chat_hallucination_recovered_on_retry" in anomalies

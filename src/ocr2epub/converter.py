@@ -526,6 +526,9 @@ def convert_pdf(
                         anomalies.append("ocr_disabled_for_unacceptable_text")
                     if attempted_ocr and ocr_text is not None and not ocr_text.words:
                         anomalies.append("ocr_returned_no_words")
+                    hallucination = ocr_diagnostics.get("chat_hallucination")
+                    if hallucination:
+                        anomalies.append(f"llm_chat_hallucination_{hallucination}")
                     report = PageReport(
                         page_number=page_number,
                         width_points=round(width, 4),
