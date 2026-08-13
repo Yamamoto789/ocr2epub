@@ -339,3 +339,21 @@ def test_deepseek_native_prompt_auto_selected() -> None:
     )
     explicit._ensure_resolved()
     assert explicit.prompt == "custom"
+
+
+def test_sanitizer_strips_unpaired_fragments_and_line_cycles() -> None:
+    from ocr2epub.ocr.llm_vision import sanitize_transcription
+
+    raw = (
+        "<|OXFORD大學出版社\n"
+        "傳承下來 <|im_continue成為一股巨流。\n"
+        + "的\n帽\n子\n" * 10
+        + "正文繼續。|>\n"
+    )
+    cleaned = sanitize_transcription(raw)
+    lines = cleaned.splitlines()
+    assert lines[0] == "OXFORD大學出版社"
+    assert "<|" not in cleaned and "|>" not in cleaned
+    assert "im_continue" not in cleaned
+    assert lines.count("的") == 2 and lines.count("帽") == 2 and lines.count("子") == 2
+    assert lines[-1] == "正文繼續。"

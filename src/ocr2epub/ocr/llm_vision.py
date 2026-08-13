@@ -37,7 +37,10 @@ TABLE_PROMPT = (
 
 
 _HEADING_PREFIX = re.compile(r"^#{1,6}\s+")
-_SPECIAL_TOKEN = re.compile(r"<?<\|[^|<>]{1,48}\|>|<seg_\d+>|</?[a-z_]{2,32}>")
+_SPECIAL_TOKEN = re.compile(
+    # Full special tokens, then unpaired fragments the model truncated mid-token.
+    r"<?<\|[^|<>]{1,48}\|>|<seg_\d+>|</?[a-z_]{2,32}>|<\|[a-z_]{0,32}|\|>"
+)
 
 # DeepSeek-OCR is trained on short task prompts; generic instruction prompts make it
 # occasionally slip into chat mode (emitting role labels and conversational replies).
@@ -79,6 +82,15 @@ def strip_markdown_artifacts(text: str) -> str:
 
 _ROLE_LABEL_NOISE = re.compile(r"[^\w㐀-鿿]+")
 
+# Role label glued to the start of a content line together with token debris,
+# e.g. ``User|<im_endtext舉，被扣上…``. Strips the label plus any following
+# punctuation/ascii-token junk up to the first CJK character or space.
+_ROLE_LABEL_PREFIX = re.compile(
+    r"^\s*(?:system|assistant|user|用户|用戶|系统|系統)"
+    r"[|:：<>\[\]{}]+[a-z_<>|\[\]{}]*",
+    re.IGNORECASE,
+)
+
 
 def _drop_leading_role_labels(lines: list[str]) -> list[str]:
     """Remove chat-role labels leaked as standalone lines at the top of a page.
@@ -93,7 +105,10 @@ def _drop_leading_role_labels(lines: list[str]) -> list[str]:
         if normalized and normalized not in _ROLE_LABEL_LINES:
             break
         index += 1
-    return lines[index:]
+    remaining = lines[index:]
+    if remaining:
+        remaining[0] = _ROLE_LABEL_PREFIX.sub("", remaining[0])
+    return remaining
 
 
 def _collapse_repetition(lines: list[str]) -> list[str]:
@@ -116,6 +131,7 @@ def _collapse_repetition(lines: list[str]) -> list[str]:
             count = 1
         if count <= 2:
             collapsed.append(line)
+    collapsed = _collapse_line_cycles(collapsed)
     result: list[str] = []
     for line in collapsed:
         sentences = [part for part in _SENTENCE_SPLIT.split(line) if part]
@@ -131,6 +147,35 @@ def _collapse_repetition(lines: list[str]) -> list[str]:
             if sentence_count <= 2:
                 kept.append(sentence)
         result.append("".join(kept))
+    return result
+
+
+def _collapse_line_cycles(lines: list[str], *, max_period: int = 4) -> list[str]:
+    """Collapse cyclic line loops (e.g. ``的/帽/子`` repeating char-per-line) to two cycles."""
+
+    result: list[str] = []
+    index = 0
+    total = len(lines)
+    while index < total:
+        collapsed_any = False
+        for period in range(1, max_period + 1):
+            unit = [line.strip() for line in lines[index : index + period]]
+            if len(unit) < period or not all(unit):
+                continue
+            repeats = 1
+            while (
+                index + (repeats + 1) * period <= total
+                and [line.strip() for line in lines[index + repeats * period : index + (repeats + 1) * period]] == unit
+            ):
+                repeats += 1
+            if repeats >= 3:
+                result.extend(lines[index : index + 2 * period])
+                index += repeats * period
+                collapsed_any = True
+                break
+        if not collapsed_any:
+            result.append(lines[index])
+            index += 1
     return result
 
 
