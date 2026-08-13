@@ -72,6 +72,7 @@ def strip_markdown_artifacts(text: str) -> str:
     # dropped; escaped forms appear when the model echoes already-escaped markup.
     text = _LINE_BREAK_TAG.sub("\n", text)
     text = _WIKI_MARKUP.sub("", text)
+    text = _UUID.sub("", text)
     text = _INLINE_ROLE_TOKEN.sub("", text)
     lines: list[str] = []
     for line in text.splitlines():
@@ -191,7 +192,7 @@ def _collapse_repetition(lines: list[str]) -> list[str]:
     return result
 
 
-def _collapse_line_cycles(lines: list[str], *, max_period: int = 4) -> list[str]:
+def _collapse_line_cycles(lines: list[str], *, max_period: int = 12) -> list[str]:
     """Collapse cyclic line loops (e.g. ``的/帽/子`` repeating char-per-line) to two cycles."""
 
     result: list[str] = []
@@ -229,6 +230,8 @@ _INLINE_ROLE_TOKEN = re.compile(
     re.IGNORECASE,
 )
 _WIKI_MARKUP = re.compile(r"</?(?:syntaxhighlight|nowiki|code|pre)(?:\s[^<>]*)?/?>", re.IGNORECASE)
+# Machine identifiers the model invents; printed books never contain them.
+_UUID = re.compile(r"\b[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\b", re.IGNORECASE)
 
 _CHAT_MARKERS = (
     "Attention: The image",
@@ -258,29 +261,66 @@ _CHAT_MARKERS = (
 )
 
 
-def collapse_page_self_duplication(text: str, *, minimum_block: int = 120) -> str:
-    """Truncate a transcription that restarts and repeats itself.
+def _truncate_at_compact_offset(text: str, compact_offset: int) -> str:
+    """Cut ``text`` at the position matching an offset into its whitespace-free form."""
 
-    A derailed model sometimes transcribes the same page two or more times in a
-    row. When a long prefix of the text reappears later, everything from that
-    second occurrence onward is dropped.
+    seen = 0
+    for index, character in enumerate(text):
+        if not character.isspace():
+            if seen == compact_offset:
+                return text[:index].rstrip()
+            seen += 1
+    return text
+
+
+def collapse_page_self_duplication(text: str, *, minimum_block: int = 120) -> str:
+    """Truncate a transcription whose tail repeats an earlier passage.
+
+    A derailed model re-transcribes part of the page: sometimes restarting from
+    the top, sometimes resuming from the middle. Either way the tail is a copy of
+    an earlier region, so the duplicated tail is dropped. A run of
+    ``minimum_block`` identical characters never occurs twice in real book text.
     """
 
     compact = re.sub(r"\s", "", text)
     if len(compact) < minimum_block * 2:
         return text
-    probe = compact[:minimum_block]
-    repeat_at = compact.find(probe, minimum_block)
-    if repeat_at == -1:
+    head_repeat = compact.find(compact[:minimum_block], minimum_block)
+    if head_repeat == -1:
         return text
-    # Map the compact offset back to an offset in the original text.
-    seen = 0
-    for index, character in enumerate(text):
-        if not character.isspace():
-            if seen == repeat_at:
-                return text[:index].rstrip()
-            seen += 1
-    return text
+    # Never let cleanup cost more than it saves: a cut that keeps only a sliver
+    # means the text is not a clean doubling, and the page belongs to
+    # ``looks_like_derailed_output`` (retry, then image fallback) instead.
+    if head_repeat < len(compact) * 0.4:
+        return text
+    return _truncate_at_compact_offset(text, head_repeat)
+
+
+_CJK_ROLE_TURN = re.compile(r"(?:用戶|用户|助手|系統|系统|assistant|user)\s*[:：]", re.IGNORECASE)
+
+
+def looks_like_derailed_output(text: str) -> bool:
+    """Detect transcriptions that are structurally broken rather than merely dirty.
+
+    Three shapes seen from DeepSeek-OCR on hard pages, none of which can be
+    repaired without inventing content: a per-character dump where nearly every
+    line holds one glyph, a large verbatim block repeated inside the page, and a
+    chat turn label appearing in the middle of the text.
+    """
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) >= 15:
+        single = sum(1 for line in lines if len(line) == 1)
+        if single >= 15 and single > len(lines) * 0.4:
+            return True
+    if _CJK_ROLE_TURN.search(text):
+        return True
+    compact = re.sub(r"\s", "", text)
+    if len(compact) >= 400:
+        middle = compact[len(compact) // 2 : len(compact) // 2 + 150]
+        if middle and middle in compact[: len(compact) // 2]:
+            return True
+    return False
 
 
 def looks_like_chat_hallucination(text: str) -> bool:
@@ -455,13 +495,13 @@ class LLMVisionOCRBackend(OCRBackend):
         result = self._provider.transcribe(request)
         text = sanitize_transcription(result.text)
         hallucination_state = None
-        if looks_like_chat_hallucination(text):
+        if looks_like_chat_hallucination(text) or looks_like_derailed_output(text):
             # One retry: derailment is not fully deterministic. If the retry also
             # derails, emit no text so the page falls back to an image with an
             # ``ocr_returned_no_words`` QA record instead of poisoning the book.
             retry = self._provider.transcribe(request)
             retry_text = sanitize_transcription(retry.text)
-            if looks_like_chat_hallucination(retry_text):
+            if looks_like_chat_hallucination(retry_text) or looks_like_derailed_output(retry_text):
                 text = ""
                 hallucination_state = "unrecovered"
             else:

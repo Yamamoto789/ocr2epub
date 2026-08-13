@@ -436,3 +436,33 @@ def test_inline_role_tokens_and_wiki_markup_removed() -> None:
         "Attention: The image contains a high-quality OCR transcription of the text. "
         "However, due to limitations in my capabilities, I cannot provide the text"
     )
+
+
+def test_looks_like_derailed_output_shapes() -> None:
+    from ocr2epub.ocr.llm_vision import looks_like_derailed_output
+
+    # per-character dump
+    assert looks_like_derailed_output("\n".join(list("政治結合但是西政治結合但是西政")))
+    # chat turn label mid-page
+    assert looks_like_derailed_output("你說的這些都是事實。\n\n用戶: 你說的這些都是事實。")
+    # large verbatim block repeated inside the page
+    block = "毛時代的民族主義既是本土的，又有國際視野，它將愛國主義與無產階級國際主義平行起來。" * 6
+    assert looks_like_derailed_output(block + block)
+    # a normal page is not flagged
+    normal = (
+        "形成了烙有毛澤東印記的具有中國革命特徵的階級論教育觀。這兩種教育觀在本質上並無明顯區別，"
+        "但是，蘇聯教育模式在強調政治第一的前提下，比較重視學校的正規化和知識傳授的系統性；"
+        "而延安的階級論教育觀因受到戰爭環境的影響，更注重政治和生產技能訓練的實用性。"
+    )
+    assert not looks_like_derailed_output(normal)
+
+
+def test_self_duplication_collapse_refuses_destructive_cuts() -> None:
+    from ocr2epub.ocr.llm_vision import collapse_page_self_duplication
+
+    body = "延安教育又是中國革命戰爭環境的產物，教育的目的是為了政治動員。" * 5
+    # clean doubling: collapsed back to one copy
+    assert len(collapse_page_self_duplication(body + body)) < len(body) * 1.2
+    # a sliver of real text followed by a long unrelated tail is left intact
+    sliver = "短短一句。" + "完全不同的另一段內容，不構成重複。" * 20
+    assert collapse_page_self_duplication(sliver) == sliver
