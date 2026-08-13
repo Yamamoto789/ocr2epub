@@ -37,7 +37,17 @@ TABLE_PROMPT = (
 
 
 _HEADING_PREFIX = re.compile(r"^#{1,6}\s+")
-_SPECIAL_TOKEN = re.compile(r"<?<\|[^|<>]{1,48}\|>")
+_SPECIAL_TOKEN = re.compile(r"<?<\|[^|<>]{1,48}\|>|<seg_\d+>|</?[a-z_]{2,32}>")
+
+# DeepSeek-OCR is trained on short task prompts; generic instruction prompts make it
+# occasionally slip into chat mode (emitting role labels and conversational replies).
+_DEEPSEEK_NATIVE_PROMPT = "Free OCR."
+
+# Chat-template role labels that leak into transcriptions as standalone lines near the
+# top of the output when an OCR-tuned VLM derails into chat mode.
+_ROLE_LABEL_LINES = frozenset({"system", "assistant", "user", "用户", "用戶", "系统", "系統"})
+
+_SENTENCE_SPLIT = re.compile(r"(?<=[。！？!?])")
 _PAIRED_EMPHASIS = re.compile(r"\*\*(.+?)\*\*|__(.+?)__")
 _INLINE_TAGS = re.compile(r"</?(?:sup|sub|b|i|u|em|strong|span)(?:\s[^<>]*)?>", re.IGNORECASE)
 _STANDALONE_ARTIFACT = re.compile(r"^(?:```.*|<hr\b[^<>]*/?>|</?(?:html|body|div)[^<>]*>)$")
@@ -64,6 +74,76 @@ def strip_markdown_artifacts(text: str) -> str:
         line = _PAIRED_EMPHASIS.sub(lambda m: m.group(1) or m.group(2), line)
         line = _INLINE_TAGS.sub("", line)
         lines.append(line)
+    return "\n".join(lines)
+
+
+_ROLE_LABEL_NOISE = re.compile(r"[^\w㐀-鿿]+")
+
+
+def _drop_leading_role_labels(lines: list[str]) -> list[str]:
+    """Remove chat-role labels leaked as standalone lines at the top of a page.
+
+    Labels arrive with stray punctuation attached (e.g. ``系統||``), so comparison
+    happens after stripping everything that is not a word character or CJK glyph.
+    """
+
+    index = 0
+    while index < len(lines):
+        normalized = _ROLE_LABEL_NOISE.sub("", lines[index]).lower()
+        if normalized and normalized not in _ROLE_LABEL_LINES:
+            break
+        index += 1
+    return lines[index:]
+
+
+def _collapse_repetition(lines: list[str]) -> list[str]:
+    """Collapse degenerate repetition loops (a known VLM failure mode).
+
+    Both whole-line loops and within-line sentence loops are collapsed to two
+    occurrences. Legitimate book text repeats a sentence twice at most in
+    practice; dozens of identical consecutive sentences are model derailment.
+    """
+
+    collapsed: list[str] = []
+    previous: str | None = None
+    count = 0
+    for line in lines:
+        key = line.strip()
+        if key and key == previous:
+            count += 1
+        else:
+            previous = key or None
+            count = 1
+        if count <= 2:
+            collapsed.append(line)
+    result: list[str] = []
+    for line in collapsed:
+        sentences = [part for part in _SENTENCE_SPLIT.split(line) if part]
+        kept: list[str] = []
+        previous_sentence: str | None = None
+        sentence_count = 0
+        for sentence in sentences:
+            if sentence == previous_sentence:
+                sentence_count += 1
+            else:
+                previous_sentence = sentence
+                sentence_count = 1
+            if sentence_count <= 2:
+                kept.append(sentence)
+        result.append("".join(kept))
+    return result
+
+
+def sanitize_transcription(text: str) -> str:
+    """Full cleanup for page transcriptions from OCR-tuned VLMs.
+
+    Applies markup stripping, drops leaked chat-role labels from the top of the
+    page, and collapses repetition loops.
+    """
+
+    stripped = strip_markdown_artifacts(text)
+    lines = _drop_leading_role_labels(stripped.splitlines())
+    lines = _collapse_repetition(lines)
     return "\n".join(lines)
 
 
@@ -98,6 +178,7 @@ class LLMVisionOCRBackend(OCRBackend):
         self.provider_name = provider
         self.api_key_env = api_key_env
         self.allowed_hosts = _parse_allowed_hosts(allowed_hosts)
+        self._explicit_prompt = prompt
         self.prompt = prompt or _DEFAULT_PROMPT
         self.detail = detail
         self.max_output_tokens = max_output_tokens
@@ -150,6 +231,10 @@ class LLMVisionOCRBackend(OCRBackend):
         self._resolved_model = resolved_model
         self._provider = provider
         self._api_key = api_key
+        # DeepSeek-OCR responds far more reliably to its native training prompt than
+        # to generic instructions (which can flip it into chat mode on hard pages).
+        if self._explicit_prompt is None and "deepseek-ocr" in resolved_model.lower():
+            self.prompt = _DEEPSEEK_NATIVE_PROMPT
 
     def check(self) -> dict[str, object]:
         self._ensure_resolved()
@@ -189,7 +274,7 @@ class LLMVisionOCRBackend(OCRBackend):
             endpoint=self.endpoint,
         )
         result = self._provider.transcribe(request)
-        text = strip_markdown_artifacts(result.text)
+        text = sanitize_transcription(result.text)
         words = text_to_word_boxes(
             text,
             page_width=page_width,

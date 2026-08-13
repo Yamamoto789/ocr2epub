@@ -302,3 +302,40 @@ def test_strip_markdown_artifacts_removes_vlm_markup() -> None:
         "·40·",
         "3 * 4 = 12 保留單星號",
     ]
+
+
+def test_sanitize_transcription_drops_role_labels_and_collapses_loops() -> None:
+    from ocr2epub.ocr.llm_vision import sanitize_transcription
+
+    raw = (
+        "system\n"
+        "用户\n"
+        "外事文務的總理各國事務衙門。\n"
+        "回答：这段文字是中文的。希望你能满意我的回答。" * 1  # single long loop line below
+        + "\n"
+        + "回答：没有明显的错误。" * 30
+        + "\n的帽子\n的帽子\n的帽子\n的帽子\n正文繼續。"
+    )
+    cleaned = sanitize_transcription(raw)
+    lines = cleaned.splitlines()
+    assert lines[0] == "外事文務的總理各國事務衙門。"
+    assert "system" not in cleaned and "用户" not in cleaned
+    assert cleaned.count("回答：没有明显的错误。") == 2
+    assert cleaned.count("的帽子") == 2
+    assert lines[-1] == "正文繼續。"
+
+
+def test_deepseek_native_prompt_auto_selected() -> None:
+    backend = LLMVisionOCRBackend(
+        endpoint="http://127.0.0.1:11434/v1/chat/completions",
+        model="deepseek-ocr:3b",
+    )
+    backend._ensure_resolved()
+    assert backend.prompt == "Free OCR."
+    explicit = LLMVisionOCRBackend(
+        endpoint="http://127.0.0.1:11434/v1/chat/completions",
+        model="deepseek-ocr:3b",
+        prompt="custom",
+    )
+    explicit._ensure_resolved()
+    assert explicit.prompt == "custom"

@@ -41,6 +41,16 @@ and `--ocr-backend tesseract` (the defaults) reproduce the previous behavior.
   headings, `**bold**`, `<sup>`/`<hr>` markup even when prompted for plain text;
   the page-transcription path now strips unambiguous markup before word-box
   synthesis (the table path keeps raw Markdown by design).
+- **Chat-mode contamination defenses** (`sanitize_transcription`): DeepSeek-OCR
+  under a generic instruction prompt intermittently leaks chat-role labels
+  (`system`/`用户`) as leading lines, emits `<seg_N>`/`<|...|>`/pseudo-tag
+  tokens, or derails entirely into conversational replies and repetition loops
+  (observed on 368 of 629 pages of a real book). Three fixes: (1) models whose
+  name contains `deepseek-ocr` now default to the native `Free OCR.` training
+  prompt instead of the generic instruction prompt (explicit `--ocr-llm-prompt`
+  still wins); (2) leading role-label lines are dropped and pseudo-tags
+  stripped; (3) runs of 3+ identical consecutive lines or sentences are
+  collapsed to two occurrences.
 - **LLM vision OCR backend** (`ocr/llm/`): pluggable `LLMOCRProvider`
   interface with built-in `OpenAICompatibleProvider` (DeepSeek-OCR-2 via Novita or
   local vLLM, OpenAI, Gemini-compat, OpenRouter) and `AnthropicProvider`
