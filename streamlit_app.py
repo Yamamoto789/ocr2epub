@@ -4,6 +4,7 @@ import importlib.util
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import streamlit as st
 
@@ -11,7 +12,6 @@ from ocr2epub import __version__
 from ocr2epub.config import ConversionConfig, TocMode
 from ocr2epub.ui_workflow import (
     WorkflowResult,
-    check_ocr_environment,
     create_job_directory,
     inspect_pdf,
     load_json,
@@ -31,52 +31,35 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 JOBS_ROOT = PROJECT_ROOT / "tmp" / "ui-jobs"
 
 st.session_state.setdefault("last_result", None)
-st.session_state.setdefault("ocr_check", None)
 st.session_state.setdefault("source_mode", "上傳 PDF")
 
-ENGINE_LLM = "LLM OCR（推薦）"
-ENGINE_TESSERACT = "本機 Tesseract"
+ENGINE_LOCAL = "本機 DeepSeek-OCR"
+ENGINE_CLOUD = "雲端 DeepSeek-OCR"
+ENGINE_TESSERACT = "離線 Tesseract"
 
-# Connection presets for the LLM OCR engine. Endpoint/model pairs mirror the
-# auto-selection rules in ocr2epub.ocr.llm.base.resolve_model.
-LLM_PRESETS: dict[str, dict[str, str]] = {
-    "本地 Ollama · DeepSeek-OCR（免費離線）": {
+# One entry per engine choice offered in the UI. Any other endpoint/model
+# combination the library supports (OpenAI, Claude, Gemini, vLLM, ...) is
+# reachable by overriding endpoint/model under 進階設定.
+ENGINES: dict[str, dict[str, str]] = {
+    ENGINE_LOCAL: {
         "endpoint": "http://127.0.0.1:11434/v1/chat/completions",
         "model": "deepseek-ocr:3b",
         "api_key_env": "OPENAI_API_KEY",
-        "allowed_hosts": "",
     },
-    "DeepSeek-OCR · Novita（雲端）": {
+    ENGINE_CLOUD: {
         "endpoint": "https://api.novita.ai/v3/openai/chat/completions",
         "model": "deepseek/deepseek-ocr-2",
         "api_key_env": "NOVITA_API_KEY",
-        "allowed_hosts": "api.novita.ai",
     },
-    "OpenAI": {
-        "endpoint": "https://api.openai.com/v1/chat/completions",
-        "model": "gpt-4o-mini",
-        "api_key_env": "OPENAI_API_KEY",
-        "allowed_hosts": "api.openai.com",
-    },
-    "Anthropic Claude": {
-        "endpoint": "https://api.anthropic.com/v1/messages",
-        "model": "claude-sonnet-4-5",
-        "api_key_env": "ANTHROPIC_API_KEY",
-        "allowed_hosts": "api.anthropic.com",
-    },
-    "Google Gemini": {
-        "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        "model": "gemini-2.5-flash",
-        "api_key_env": "GEMINI_API_KEY",
-        "allowed_hosts": "generativelanguage.googleapis.com",
-    },
-    "本地 vLLM / 自訂": {
-        "endpoint": "http://127.0.0.1:8000/v1/chat/completions",
-        "model": "deepseek-ai/DeepSeek-OCR-2",
-        "api_key_env": "OPENAI_API_KEY",
-        "allowed_hosts": "",
-    },
+    ENGINE_TESSERACT: {"endpoint": "", "model": "", "api_key_env": "OPENAI_API_KEY"},
 }
+
+
+def _host_of(endpoint: str) -> str:
+    """HTTPS host allow-list entry implied by an endpoint the user typed themselves."""
+
+    host = (urlsplit(endpoint).hostname or "").strip().lower()
+    return "" if host in {"localhost", "127.0.0.1", "::1"} else host
 
 
 def _format_duration(seconds: float) -> str:
@@ -126,31 +109,8 @@ def _store_result(result: WorkflowResult) -> None:
     }
 
 
-with st.sidebar:
-    st.header("執行環境")
-    st.caption(f"ocr2epub {__version__}")
-    if st.button("檢查本機 Tesseract", icon=":material/health_and_safety:", width="stretch"):
-        try:
-            st.session_state["ocr_check"] = check_ocr_environment("chi_tra+chi_sim+eng")
-        except Exception as exc:
-            st.session_state["ocr_check"] = {"error": str(exc)}
-    ocr_check = st.session_state.get("ocr_check")
-    if ocr_check:
-        if "error" in ocr_check:
-            st.error(str(ocr_check["error"]), icon=":material/error:")
-        else:
-            st.badge("OCR 可用", icon=":material/check:", color="green")
-            st.caption(
-                f"{ocr_check.get('version', 'Tesseract')}  \n"
-                f"模型：{', '.join(ocr_check.get('requested_languages', []))}"
-            )
-    st.caption(
-        "預設使用 LLM OCR（頁面圖片會上傳至你指定的 API）；"
-        "本機 Tesseract 為離線備選引擎。版面偵測在本機 CPU 執行，不上傳內容。"
-    )
-
 st.title("PDF 轉可重排 EPUB")
-st.caption("保留可選取文字、封面與有效插圖，建立可直接跳轉的目錄。")
+st.caption(f"保留可選取文字、封面與插圖，建立可跳轉的目錄。ocr2epub {__version__}")
 
 source_mode = st.segmented_control(
     "PDF 來源",
@@ -174,197 +134,128 @@ else:
         key="local_pdf_path",
     )
 
-st.subheader("OCR 引擎")
-ocr_engine = st.segmented_control(
+engine_name = st.segmented_control(
     "OCR 引擎",
-    [ENGINE_LLM, ENGINE_TESSERACT],
-    default=ENGINE_LLM,
+    list(ENGINES),
+    default=ENGINE_LOCAL,
     key="ocr_engine",
-    label_visibility="collapsed",
-    help="LLM OCR 識別率遠高於傳統本機 OCR，適合掃描書；Tesseract 完全離線但錯字較多。",
+    help=(
+        "本機：DeepSeek-OCR 經 Ollama 執行，免費、內容不離開電腦。"
+        "雲端：同款模型但快得多，需要 API key。"
+        "Tesseract：完全離線的傳統 OCR，錯字較多。"
+    ),
 )
-llm_enabled = ocr_engine != ENGINE_TESSERACT
-
-with st.container(horizontal=True):
-    if llm_enabled:
-        st.badge("LLM OCR", icon=":material/auto_awesome:", color="blue")
-        st.badge("頁面圖片上傳 API", icon=":material/cloud_upload:", color="orange")
-    else:
-        st.badge("本機 OCR", icon=":material/computer:", color="blue")
-        st.badge("不使用 LLM", icon=":material/shield:", color="gray")
-    st.badge("繁簡英模型", icon=":material/translate:", color="violet")
-    st.badge("自動驗收", icon=":material/fact_check:", color="green")
-
-if llm_enabled:
-    preset_name = st.selectbox("LLM 服務", list(LLM_PRESETS), key="llm_preset")
-    preset = LLM_PRESETS[preset_name]
-    llm_cols = st.columns(2)
-    with llm_cols[0]:
-        ocr_llm_endpoint = st.text_input(
-            "LLM OCR endpoint",
-            value=preset["endpoint"],
-            key=f"llm_endpoint_{preset_name}",
-            help="OpenAI-compatible 或 Anthropic Messages URL",
-        )
-    with llm_cols[1]:
-        ocr_llm_model = st.text_input(
-            "LLM OCR 模型",
-            value=preset["model"],
-            key=f"llm_model_{preset_name}",
-            help="留空則依 endpoint 自動選（Claude→claude-sonnet-4-5、Novita→deepseek/deepseek-ocr-2）",
-        )
-    llm_key_cols = st.columns(2)
-    with llm_key_cols[0]:
-        ocr_llm_api_key_env = st.text_input(
-            "API key 環境變數名稱",
-            value=preset["api_key_env"],
-            key=f"llm_key_env_{preset_name}",
-            help="啟動 UI 前先在終端機設定該環境變數；金鑰本身不會寫入任何設定檔。",
-        )
-    with llm_key_cols[1]:
-        ocr_llm_allowed_hosts = st.text_input(
-            "允許的 HTTPS host",
-            value=preset["allowed_hosts"],
-            key=f"llm_hosts_{preset_name}",
-        )
-    ocr_llm_max_concurrency = st.slider("表格抽取並發數", 1, 16, 4, key="llm_concurrency")
-    if ocr_llm_endpoint.startswith("http://127.0.0.1") or ocr_llm_endpoint.startswith(
-        "http://localhost"
-    ):
-        st.caption(
-            "本地端點：內容不離開這台電腦，也不需要 API key。"
-            "使用 Ollama 時請先執行 `ollama pull deepseek-ocr:3b` 並確保 Ollama 在背景執行。"
-        )
-    else:
-        st.caption("整頁文字與表格圖片都會經由上方 endpoint 轉寫；圖片不會送往其他主機。")
-else:
-    ocr_llm_endpoint = ""
-    ocr_llm_model = ""
-    ocr_llm_api_key_env = "OPENAI_API_KEY"
-    ocr_llm_allowed_hosts = ""
-    ocr_llm_max_concurrency = 4
-
-resume_enabled = st.checkbox(
-    "斷點續轉：快取每頁 OCR 結果，中斷後重跑自動接續（不重複呼叫模型）",
-    value=True,
-    key="ocr_resume",
-    help="結果存在 tmp/ocr-cache；同一本書、同樣 OCR 設定才會命中。換書或改設定會自動重新辨識。",
-)
-
-with st.expander("版面偵測（本機 CPU，找表格/示意圖）", icon=":material/space_dashboard:"):
-    layout_available = importlib.util.find_spec("paddleocr") is not None
-    if not layout_available:
-        st.info(
-            "未安裝版面偵測依賴。安裝後可自動抽取表格與插圖：`python -m pip install \".[layout]\"`",
-            icon=":material/info:",
-        )
-    layout_enabled = st.checkbox(
-        "啟用版面偵測",
-        value=llm_enabled and layout_available,
-        key="layout_enabled",
-        disabled=not layout_available,
-    )
-    if layout_enabled:
-        layout_cols = st.columns(2)
-        with layout_cols[0]:
-            layout_model = st.selectbox(
-                "版面模型",
-                ["PicoDet-S_layout_3cls", "PP-DocLayout-S", "PP-DocLayout-L"],
-                format_func={
-                    "PicoDet-S_layout_3cls": "PicoDet-S · 3 類（快）",
-                    "PP-DocLayout-S": "PP-DocLayout-S · 23 類（快）",
-                    "PP-DocLayout-L": "PP-DocLayout-L · 23 類（精）",
-                }.get,
-                key="layout_model",
-            )
-        with layout_cols[1]:
-            layout_threshold = st.slider(
-                "偵測信心門檻", 0.3, 0.9, 0.5, 0.05, key="layout_threshold"
-            )
-        layout_retain_tables = st.checkbox(
-            "同時保留表格圖與結構表", value=False, key="layout_retain_tables"
-        )
-    else:
-        layout_model = "PicoDet-S_layout_3cls"
-        layout_threshold = 0.5
-        layout_retain_tables = False
+engine_name = engine_name or ENGINE_LOCAL
+engine = ENGINES[engine_name]
+llm_enabled = engine_name != ENGINE_TESSERACT
 
 with st.form("conversion_settings"):
-    st.subheader("轉換設定")
-    left, middle, right = st.columns(3)
-    with left:
-        output_name = st.text_input(
-            "輸出書名",
-            value="converted-book",
-            help="用於產生 EPUB 檔名；書籍 metadata 可另外設定。",
-        )
-        publication_title = st.text_input("書籍標題（選填）")
-        author = st.text_input("作者（選填）")
-    with middle:
-        language_label = st.selectbox(
-            "主要語言",
-            ["繁體中文", "簡體中文", "繁簡混合", "英文"],
-        )
-        ocr_mode = st.segmented_control(
-            "文字來源",
-            ["全新 OCR", "智能選擇"],
-            default="全新 OCR",
-            help="掃描書建議全新 OCR；智能選擇會保留品質合格的 PDF 內建文字。",
-        )
-        output_profile = st.selectbox(
-            "圖片品質",
-            ["standard", "archive", "mobile"],
-            format_func={
-                "standard": "標準",
-                "archive": "高品質封存",
-                "mobile": "行動裝置",
-            }.get,
-        )
-    with right:
-        ocr_dpi = st.select_slider(
-            "OCR 解析度",
-            options=[300, 350, 400, 450, 500],
-            value=400,
-            help="較高解析度較慢，但通常有助於小字和標點。",
-        )
+    main_left, main_right = st.columns(2)
+    with main_left:
+        output_name = st.text_input("輸出書名", value="converted-book")
+        language_label = st.selectbox("主要語言", ["繁體中文", "簡體中文", "繁簡混合", "英文"])
+    with main_right:
         sample_pages = st.text_input(
             "抽樣頁碼",
             value="1-5",
-            help="例如 1-5,113,169。抽樣轉換只處理這些頁。",
+            help="只在「執行抽樣測試」時使用，例如 1-5,113,169。",
         )
+        resume_enabled = st.checkbox(
+            "斷點續轉（中斷後自動接續）",
+            value=True,
+            help="每頁 OCR 結果快取在 tmp/ocr-cache；換書或改 OCR 設定會自動重新辨識。",
+        )
+
+    with st.expander("進階設定", icon=":material/tune:"):
+        st.caption("預設值適用於大多數掃描書，通常不需要修改。")
+
+        meta_left, meta_right = st.columns(2)
+        with meta_left:
+            publication_title = st.text_input("書籍標題（選填）")
+        with meta_right:
+            author = st.text_input("作者（選填）")
+
         if llm_enabled:
-            tesseract_psm = 3
+            conn_left, conn_right = st.columns(2)
+            with conn_left:
+                ocr_llm_endpoint = st.text_input(
+                    "OCR endpoint",
+                    value=engine["endpoint"],
+                    key=f"endpoint_{engine_name}",
+                    help="OpenAI-compatible 或 Anthropic Messages URL。改這裡即可接任何服務。",
+                )
+            with conn_right:
+                ocr_llm_model = st.text_input(
+                    "模型", value=engine["model"], key=f"model_{engine_name}"
+                )
+            ocr_llm_api_key_env = st.text_input(
+                "API key 環境變數名稱",
+                value=engine["api_key_env"],
+                key=f"key_env_{engine_name}",
+                help="本機端點不需要。金鑰只從環境變數讀取，不會寫入任何設定檔。",
+            )
         else:
-            tesseract_psm = st.selectbox(
-                "頁面分割模式",
-                [3, 6, 11],
+            ocr_llm_endpoint = ""
+            ocr_llm_model = ""
+            ocr_llm_api_key_env = "OPENAI_API_KEY"
+
+        quality_left, quality_right = st.columns(2)
+        with quality_left:
+            ocr_dpi = st.select_slider(
+                "OCR 解析度", options=[300, 350, 400, 450, 500], value=300
+            )
+            ocr_mode = st.segmented_control(
+                "文字來源",
+                ["全新 OCR", "智能選擇"],
+                default="全新 OCR",
+                help="掃描書用全新 OCR；智能選擇會保留品質合格的 PDF 內建文字。",
+            )
+        with quality_right:
+            output_profile = st.selectbox(
+                "圖片品質",
+                ["standard", "archive", "mobile"],
                 format_func={
-                    3: "3 · 自動頁面",
-                    6: "6 · 單一文字區塊",
-                    11: "11 · 稀疏文字",
+                    "standard": "標準",
+                    "archive": "高品質封存",
+                    "mobile": "行動裝置",
                 }.get,
             )
-
-    with st.expander("進階結構設定", icon=":material/tune:"):
-        structure_left, structure_right = st.columns(2)
-        with structure_left:
-            running_text = st.checkbox("移除重複頁眉與頁腳", value=True)
-        with structure_right:
             toc_mode_label = st.selectbox(
-                "目錄來源",
-                ["自動", "只用 PDF 書籤", "不建立章節目錄"],
+                "目錄來源", ["自動", "只用 PDF 書籤", "不建立章節目錄"]
             )
 
+        layout_available = importlib.util.find_spec("paddleocr") is not None
+        layout_enabled = st.checkbox(
+            "版面偵測：抽取表格與插圖（本機 CPU）",
+            value=llm_enabled and layout_available,
+            disabled=not layout_available,
+            help=(
+                "未安裝時可執行 python -m pip install \".[layout]\""
+                if not layout_available
+                else "PicoDet 在本機 CPU 找出表格與示意圖，表格會轉成可搜尋的結構化表格。"
+            ),
+        )
+        running_text = st.checkbox("移除重複頁眉與頁腳", value=True)
+
+        tesseract_psm = 3
+        layout_model = "PicoDet-S_layout_3cls"
+        layout_threshold = 0.5
+        layout_retain_tables = False
+        ocr_llm_max_concurrency = 4
+
     with st.container(horizontal=True, horizontal_alignment="right"):
-        sample_submitted = st.form_submit_button(
-            "執行抽樣測試",
-            icon=":material/science:",
-        )
+        sample_submitted = st.form_submit_button("執行抽樣測試", icon=":material/science:")
         full_submitted = st.form_submit_button(
-            "轉換完整書籍",
-            type="primary",
-            icon=":material/play_arrow:",
+            "轉換完整書籍", type="primary", icon=":material/play_arrow:"
         )
+
+ocr_llm_allowed_hosts = _host_of(ocr_llm_endpoint) if llm_enabled else ""
+if llm_enabled and not ocr_llm_allowed_hosts:
+    st.caption(":material/lock: 本機執行，書籍內容不會離開這台電腦。")
+elif llm_enabled:
+    st.caption(f":material/cloud_upload: 頁面圖片會上傳至 {ocr_llm_allowed_hosts}。")
+else:
+    st.caption(":material/computer: 離線 Tesseract，不使用任何網路服務。")
 
 if sample_submitted or full_submitted:
     status = st.status("準備轉換…", expanded=True)
@@ -426,18 +317,16 @@ if sample_submitted or full_submitted:
             overwrite=True,
             llm_provider="none",
         ).validate()
-        if llm_enabled:
+        if ocr_llm_allowed_hosts:
             st.warning(
-                "已啟用 LLM OCR：頁面與表格圖片會上傳至你指定的 API。請確認內容非敏感。",
+                f"頁面與表格圖片會上傳至 {ocr_llm_allowed_hosts}。請確認內容非敏感。",
                 icon=":material/cloud_upload:",
             )
         status.write(f"來源：{source_info['pages']} 頁；本次處理 {len(selected_pages)} 頁。")
         if llm_enabled:
-            status.write(
-                f"OCR：LLM（{ocr_llm_model.strip() or '自動選模型'}），{ocr_dpi} DPI。"
-            )
+            status.write(f"OCR：{ocr_llm_model.strip() or '自動選模型'}，{ocr_dpi} DPI。")
         else:
-            status.write(f"OCR：Tesseract {ocr_languages}，{ocr_dpi} DPI，PSM {tesseract_psm}。")
+            status.write(f"OCR：Tesseract {ocr_languages}，{ocr_dpi} DPI。")
 
         progress_state = {"last_bucket": -1, "started_at": time.monotonic()}
 
