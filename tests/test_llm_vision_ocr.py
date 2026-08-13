@@ -412,3 +412,27 @@ def test_leading_template_debris_variants_are_peeled() -> None:
         assert sanitize_transcription(raw).startswith(expected_head), raw
     # Body text that merely contains these words is untouched.
     assert sanitize_transcription("蔣開出的藥方還是：振興中國固有文化。").startswith("蔣開出")
+
+
+def test_page_self_duplication_is_truncated() -> None:
+    from ocr2epub.ocr.llm_vision import sanitize_transcription
+
+    body = "以悲情和憤怒為特徵的。毛時代的民族主義既是本土的，又有國際視野，" * 8
+    cleaned = sanitize_transcription(body + "\n" + body)
+    assert len(cleaned) < len(body) * 1.2
+    assert cleaned.startswith("以悲情和憤怒")
+
+
+def test_inline_role_tokens_and_wiki_markup_removed() -> None:
+    from ocr2epub.ocr.llm_vision import looks_like_chat_hallucination, sanitize_transcription
+
+    cleaned = sanitize_transcription(
+        "純化思想的過程。 user根據蔣介石的規劃，新生活運動以「禮義廉恥」為\n"
+        '鞍鋼置身於外？<syntaxhighlight lang="cpp">在50-60年代初的中國'
+    )
+    assert "user" not in cleaned and "syntaxhighlight" not in cleaned
+    assert "純化思想的過程。 根據蔣介石的規劃" in cleaned or "純化思想的過程。根據蔣介石的規劃" in cleaned
+    assert looks_like_chat_hallucination(
+        "Attention: The image contains a high-quality OCR transcription of the text. "
+        "However, due to limitations in my capabilities, I cannot provide the text"
+    )

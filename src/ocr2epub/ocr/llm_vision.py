@@ -71,6 +71,8 @@ def strip_markdown_artifacts(text: str) -> str:
     # ``<br/>`` carries real structure, so it becomes a newline rather than being
     # dropped; escaped forms appear when the model echoes already-escaped markup.
     text = _LINE_BREAK_TAG.sub("\n", text)
+    text = _WIKI_MARKUP.sub("", text)
+    text = _INLINE_ROLE_TOKEN.sub("", text)
     lines: list[str] = []
     for line in text.splitlines():
         line = _SPECIAL_TOKEN.sub("", line)
@@ -218,7 +220,23 @@ def _collapse_line_cycles(lines: list[str], *, max_period: int = 4) -> list[str]
     return result
 
 
+# CJK ideographs plus the CJK/fullwidth punctuation that surrounds them.
+_CJKISH = r"[　-〿一-鿿＀-￯]"
+_INLINE_ROLE_TOKEN = re.compile(
+    # ASCII role words touching CJK text never occur in real book prose.
+    rf"(?<={_CJKISH})\s*(?:user|assistant|system)+\s*(?={_CJKISH})"
+    rf"|(?<={_CJKISH})\s*(?:user|assistant|system)+\s*$",
+    re.IGNORECASE,
+)
+_WIKI_MARKUP = re.compile(r"</?(?:syntaxhighlight|nowiki|code|pre)(?:\s[^<>]*)?/?>", re.IGNORECASE)
+
 _CHAT_MARKERS = (
+    "Attention: The image",
+    "limitations in my capabilities",
+    "I cannot provide the text",
+    "as an AI",
+    "識別Token",
+    "识别Token",
     "您好，",
     "很高兴为您",
     "很高興為您",
@@ -238,6 +256,31 @@ _CHAT_MARKERS = (
     "以下為人工智能",
     "以下为人工智能",
 )
+
+
+def collapse_page_self_duplication(text: str, *, minimum_block: int = 120) -> str:
+    """Truncate a transcription that restarts and repeats itself.
+
+    A derailed model sometimes transcribes the same page two or more times in a
+    row. When a long prefix of the text reappears later, everything from that
+    second occurrence onward is dropped.
+    """
+
+    compact = re.sub(r"\s", "", text)
+    if len(compact) < minimum_block * 2:
+        return text
+    probe = compact[:minimum_block]
+    repeat_at = compact.find(probe, minimum_block)
+    if repeat_at == -1:
+        return text
+    # Map the compact offset back to an offset in the original text.
+    seen = 0
+    for index, character in enumerate(text):
+        if not character.isspace():
+            if seen == repeat_at:
+                return text[:index].rstrip()
+            seen += 1
+    return text
 
 
 def looks_like_chat_hallucination(text: str) -> bool:
@@ -265,7 +308,23 @@ def sanitize_transcription(text: str) -> str:
     stripped = strip_markdown_artifacts(text)
     lines = _drop_leading_role_labels(stripped.splitlines())
     lines = _collapse_repetition(lines)
-    return _strip_leading_template_debris("\n".join(lines))
+    joined = _strip_leading_template_debris("\n".join(lines))
+    return collapse_page_self_duplication(joined)
+
+
+def resolve_prompt(*, model: str | None, prompt: str | None) -> str:
+    """Return the transcription prompt actually sent for a model.
+
+    Exposed so the OCR result cache can key on the effective prompt: an explicit
+    prompt always wins, DeepSeek-OCR models get their native training prompt, and
+    everything else gets the generic instruction prompt.
+    """
+
+    if prompt is not None:
+        return prompt
+    if model and "deepseek-ocr" in model.lower():
+        return _DEEPSEEK_NATIVE_PROMPT
+    return _DEFAULT_PROMPT
 
 
 class LLMVisionOCRBackend(OCRBackend):
@@ -354,8 +413,7 @@ class LLMVisionOCRBackend(OCRBackend):
         self._api_key = api_key
         # DeepSeek-OCR responds far more reliably to its native training prompt than
         # to generic instructions (which can flip it into chat mode on hard pages).
-        if self._explicit_prompt is None and "deepseek-ocr" in resolved_model.lower():
-            self.prompt = _DEEPSEEK_NATIVE_PROMPT
+        self.prompt = resolve_prompt(model=resolved_model, prompt=self._explicit_prompt)
 
     def check(self) -> dict[str, object]:
         self._ensure_resolved()
