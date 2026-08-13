@@ -357,3 +357,13 @@ def test_sanitizer_strips_unpaired_fragments_and_line_cycles() -> None:
     assert "im_continue" not in cleaned
     assert lines.count("的") == 2 and lines.count("帽") == 2 and lines.count("子") == 2
     assert lines[-1] == "正文繼續。"
+
+
+def test_looks_like_chat_hallucination() -> None:
+    from ocr2epub.ocr.llm_vision import looks_like_chat_hallucination
+
+    assert looks_like_chat_hallucination("您好，很高兴为您提供帮助。您的问题是关于OCR识别文字的问题")
+    assert looks_like_chat_hallucination("很高兴为您提供中文翻译服务。以下是一些可能的解决方案：")
+    # genuine dialogue in the book must not trip the detector
+    assert not looks_like_chat_hallucination("面對彭真的指問，江渭清回答：「有右派啊！不過我還沒有發現。」")
+    assert not looks_like_chat_hallucination("外事文務的總理各國事務衙門。繼之，由鎮壓太平天國起義而崛起的曾國藩")

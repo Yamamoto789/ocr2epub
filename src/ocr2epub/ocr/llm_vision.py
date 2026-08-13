@@ -179,6 +179,43 @@ def _collapse_line_cycles(lines: list[str], *, max_period: int = 4) -> list[str]
     return result
 
 
+_CHAT_MARKERS = (
+    "您好，",
+    "很高兴为您",
+    "很高興為您",
+    "很高兴能为您",
+    "为您提供帮助",
+    "為您提供幫助",
+    "解决方案",
+    "请随时提问",
+    "請隨時提問",
+    "希望这些信息对您有所帮助",
+    "希望你能满意我的回答",
+    "我无法直接提供",
+    "我無法直接提供",
+    "以下是一些可能的",
+    "您上传的图片",
+    "图片中并没有明显的文字",
+    "以下為人工智能",
+    "以下为人工智能",
+)
+
+
+def looks_like_chat_hallucination(text: str) -> bool:
+    """Heuristic for a transcription that is a conversational reply, not page text.
+
+    DeepSeek-OCR occasionally answers the page as if it were a support request
+    ("您好，很高兴为您提供帮助…"). Real book text never opens with a greeting to
+    the reader plus assistant phrasing, so two independent markers (or an opening
+    greeting) is treated as derailment.
+    """
+
+    head = text.lstrip()[:400]
+    if head.startswith("您好"):
+        return True
+    return sum(1 for marker in _CHAT_MARKERS if marker in head) >= 2
+
+
 def sanitize_transcription(text: str) -> str:
     """Full cleanup for page transcriptions from OCR-tuned VLMs.
 
@@ -320,6 +357,20 @@ class LLMVisionOCRBackend(OCRBackend):
         )
         result = self._provider.transcribe(request)
         text = sanitize_transcription(result.text)
+        hallucination_state = None
+        if looks_like_chat_hallucination(text):
+            # One retry: derailment is not fully deterministic. If the retry also
+            # derails, emit no text so the page falls back to an image with an
+            # ``ocr_returned_no_words`` QA record instead of poisoning the book.
+            retry = self._provider.transcribe(request)
+            retry_text = sanitize_transcription(retry.text)
+            if looks_like_chat_hallucination(retry_text):
+                text = ""
+                hallucination_state = "unrecovered"
+            else:
+                result = retry
+                text = retry_text
+                hallucination_state = "recovered_on_retry"
         words = text_to_word_boxes(
             text,
             page_width=page_width,
@@ -333,6 +384,8 @@ class LLMVisionOCRBackend(OCRBackend):
             "output_lines": text.count("\n") + 1 if text else 0,
             "synthesized_word_boxes": len(words),
         }
+        if hallucination_state is not None:
+            self._last_diagnostics["chat_hallucination"] = hallucination_state
         return PageText(
             text=text,
             words=words,
