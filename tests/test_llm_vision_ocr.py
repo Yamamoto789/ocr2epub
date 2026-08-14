@@ -511,3 +511,26 @@ def test_bare_chat_template_markers_are_stripped() -> None:
     )
     assert "im_start" not in cleaned and "en-US" not in cleaned
     assert cleaned.splitlines() == ["具有強烈的排斥現代性的取 傾向。", "動社會真正走向現代化。"]
+
+
+def test_markers_adjacent_to_cjk_and_tags_with_attributes() -> None:
+    from ocr2epub.ocr.llm_vision import sanitize_transcription
+
+    # \b does not fire between "im_start" and a CJK glyph: both are word chars.
+    assert sanitize_transcription("im_start用户 1959年部分省區就有餓死人的報告。").startswith(
+        "1959年部分省區"
+    )
+    cleaned = sanitize_transcription('美国人|<function start="0">2.<function end="0"> 电脑')
+    assert "function" not in cleaned and "<" not in cleaned
+
+
+def test_role_turn_detection_does_not_fire_on_ordinary_prose() -> None:
+    from ocr2epub.ocr.llm_vision import looks_like_derailed_output
+
+    # "系統：" is an ordinary noun plus colon in Chinese prose.
+    assert not looks_like_derailed_output(
+        "在文化教育和群眾教育系統：有列寧師範、列寧小學，各單位還闢有宣傳欄。"
+    )
+    assert not looks_like_derailed_output("黨的建設和政權的建制方面：有「蘇維埃」、「人民委員會」。")
+    # A real chat turn starts its line.
+    assert looks_like_derailed_output("你說的這些都是事實。\n用戶: 你說的這些都是事實。")

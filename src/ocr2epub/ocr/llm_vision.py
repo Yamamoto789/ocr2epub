@@ -39,7 +39,9 @@ TABLE_PROMPT = (
 _HEADING_PREFIX = re.compile(r"^#{1,6}\s+")
 _SPECIAL_TOKEN = re.compile(
     # Full special tokens, then unpaired fragments the model truncated mid-token.
-    r"<?<\|[^|<>]{1,48}\|>|<seg_\d+>|</?[a-z_]{2,32}\s*/?>|<\|[a-z_]{0,32}|\|>"
+    # Pseudo-tags may carry attributes, e.g. ``<function start="0">``.
+    r"<?<\|[^|<>]{1,48}\|>|<seg_\d+>|</?[a-z_]{2,32}(?:\s[^<>]{0,200})?\s*/?>"
+    r"|<\|[a-z_]{0,32}|\|>"
 )
 
 # Chat-template markers leaked without their <| |> delimiters, sometimes carrying
@@ -47,7 +49,9 @@ _SPECIAL_TOKEN = re.compile(
 # book content.
 _TEMPLATE_MARKER = re.compile(
     r"(?::[a-z]{2}-[A-Z]{2})?[^\S\n]*[;|]?[^\S\n]*"
-    r"\b(?:im_start|im_end|endoftext|bos_token|eos_token)(?:_\w+)?\b"
+    # ASCII-only boundaries: \b fails between "im_start" and an adjacent CJK
+    # glyph, because both sides are word characters.
+    r"(?<![a-z_])(?:im_start|im_end|endoftext|bos_token|eos_token)(?:_[a-z]+)?(?![a-z_])"
     r"(?::[a-z]{2}-[A-Z]{2})?[^\S\n]*[;|]?",
     re.IGNORECASE,
 )
@@ -86,9 +90,13 @@ def strip_markdown_artifacts(text: str) -> str:
     text = _INLINE_ROLE_TOKEN.sub("", text)
     lines: list[str] = []
     for line in text.splitlines():
+        had_content = bool(line.strip())
         line = _SPECIAL_TOKEN.sub("", line)
         # After full <|...|> tokens, so a delimited marker is never left as "<>".
         line = _TEMPLATE_MARKER.sub("", line)
+        if had_content and not line.strip():
+            # The line was nothing but markup; do not leave a blank behind.
+            continue
         stripped = line.strip()
         if _STANDALONE_ARTIFACT.fullmatch(stripped):
             continue
@@ -308,7 +316,12 @@ def collapse_page_self_duplication(text: str, *, minimum_block: int = 120) -> st
     return _truncate_at_compact_offset(text, head_repeat)
 
 
-_CJK_ROLE_TURN = re.compile(r"(?:用戶|用户|助手|系統|系统|assistant|user)\s*[:：]", re.IGNORECASE)
+# Chat turn labels must start a line: "系統：" and "用戶：" are ordinary nouns
+# mid-sentence ("在群眾教育系統：有列寧師範…"), and 系統/系统 is far too common a
+# word to treat as a turn marker at all.
+_CJK_ROLE_TURN = re.compile(
+    r"^[^\S\n]*(?:用戶|用户|助手|assistant|user)[^\S\n]*[:：]", re.IGNORECASE | re.MULTILINE
+)
 
 
 def looks_like_derailed_output(text: str) -> bool:
