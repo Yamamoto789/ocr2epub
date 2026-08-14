@@ -500,3 +500,14 @@ def test_system_policy_is_omitted_only_for_ocr_specialist_models(
     ).recognize(image, page_width=100.0, page_height=200.0)
     body = json.loads(opener.last_request.data.decode("utf-8"))  # type: ignore[union-attr]
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
+
+
+def test_bare_chat_template_markers_are_stripped() -> None:
+    from ocr2epub.ocr.llm_vision import sanitize_transcription
+
+    cleaned = sanitize_transcription(
+        "具有強烈的排斥現代性的取:en-US;im_start_text:en-US| 傾向。\n"
+        "im_start  動社會真正走向現代化。"
+    )
+    assert "im_start" not in cleaned and "en-US" not in cleaned
+    assert cleaned.splitlines() == ["具有強烈的排斥現代性的取 傾向。", "動社會真正走向現代化。"]

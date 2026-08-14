@@ -42,6 +42,16 @@ _SPECIAL_TOKEN = re.compile(
     r"<?<\|[^|<>]{1,48}\|>|<seg_\d+>|</?[a-z_]{2,32}\s*/?>|<\|[a-z_]{0,32}|\|>"
 )
 
+# Chat-template markers leaked without their <| |> delimiters, sometimes carrying
+# locale debris (``取:en-US;im_start_text:en-US|``). These ASCII tokens are never
+# book content.
+_TEMPLATE_MARKER = re.compile(
+    r"(?::[a-z]{2}-[A-Z]{2})?[^\S\n]*[;|]?[^\S\n]*"
+    r"\b(?:im_start|im_end|endoftext|bos_token|eos_token)(?:_\w+)?\b"
+    r"(?::[a-z]{2}-[A-Z]{2})?[^\S\n]*[;|]?",
+    re.IGNORECASE,
+)
+
 # Line breaks the model emits as HTML instead of newlines, in raw or escaped form.
 _LINE_BREAK_TAG = re.compile(r"(?:(?:&lt;|<)\s*br\s*/?\s*(?:&gt;|>)\s*)+", re.IGNORECASE)
 
@@ -77,6 +87,8 @@ def strip_markdown_artifacts(text: str) -> str:
     lines: list[str] = []
     for line in text.splitlines():
         line = _SPECIAL_TOKEN.sub("", line)
+        # After full <|...|> tokens, so a delimited marker is never left as "<>".
+        line = _TEMPLATE_MARKER.sub("", line)
         stripped = line.strip()
         if _STANDALONE_ARTIFACT.fullmatch(stripped):
             continue
