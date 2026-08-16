@@ -45,6 +45,10 @@ class ConversionConfig:
     ocr_backend: str = "tesseract"
     ocr_languages: str = "eng"
     ocr_dpi: int = 300
+    # Extra render resolutions retried when a page comes back derailed. A vision OCR
+    # model that garbles a page at one resolution often reads it cleanly at another,
+    # so re-rendering is far more effective than repeating the identical request.
+    ocr_retry_dpis: str = "400,500,350"
     tesseract_psm: int = 3
     disable_ocr: bool = False
     force_ocr: bool = False
@@ -107,6 +111,9 @@ class ConversionConfig:
             raise ConfigurationError("image_dpi must be between 72 and 600")
         if self.ocr_dpi < 100 or self.ocr_dpi > 600:
             raise ConfigurationError("ocr_dpi must be between 100 and 600")
+        for dpi in self.retry_dpis():
+            if dpi < 100 or dpi > 600:
+                raise ConfigurationError("ocr_retry_dpis entries must be between 100 and 600")
         if self.blank_check_dpi < 18 or self.blank_check_dpi > 150:
             raise ConfigurationError("blank_check_dpi must be between 18 and 150")
         if not 1 <= self.jpeg_quality <= 100:
@@ -260,6 +267,24 @@ class ConversionConfig:
             for host in self.llm_allowed_hosts.split(",")
             if host.strip()
         )
+
+    def retry_dpis(self) -> tuple[int, ...]:
+        """Extra render resolutions to retry, in order, skipping the primary ``ocr_dpi``."""
+
+        seen: list[int] = []
+        for entry in self.ocr_retry_dpis.split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            try:
+                dpi = int(entry)
+            except ValueError:
+                raise ConfigurationError(
+                    f"ocr_retry_dpis must be a comma-separated list of integers: {entry!r}"
+                ) from None
+            if dpi != self.ocr_dpi and dpi not in seen:
+                seen.append(dpi)
+        return tuple(seen)
 
     def public_dict(self) -> dict[str, Any]:
         # No API key value is ever stored here; only the environment variable name is retained.

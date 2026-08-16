@@ -398,18 +398,28 @@ def convert_pdf(
                                     )
                                     backend_info = backend.check()
                                 ocr_image = ocr_directory / f"page-{page_number:06d}.png"
-                                source.render_ocr_image(
-                                    page_number, ocr_image, dpi=config.ocr_dpi
-                                )
-                                try:
-                                    ocr_text = backend.recognize(
-                                        ocr_image,
-                                        page_width=width,
-                                        page_height=height,
-                                    )
-                                    ocr_diagnostics = backend.last_diagnostics()
-                                finally:
-                                    ocr_image.unlink(missing_ok=True)
+                                # A derailed page is usually not a permanently unreadable
+                                # page: the same model often transcribes it cleanly from a
+                                # different render. Re-render at the configured fallback
+                                # resolutions before giving up and keeping the scan.
+                                for attempt, dpi in enumerate(
+                                    (config.ocr_dpi, *config.retry_dpis()), start=1
+                                ):
+                                    source.render_ocr_image(page_number, ocr_image, dpi=dpi)
+                                    try:
+                                        ocr_text = backend.recognize(
+                                            ocr_image,
+                                            page_width=width,
+                                            page_height=height,
+                                        )
+                                        ocr_diagnostics = backend.last_diagnostics()
+                                    finally:
+                                        ocr_image.unlink(missing_ok=True)
+                                    if ocr_diagnostics.get("chat_hallucination") != "unrecovered":
+                                        break
+                                if attempt > 1:
+                                    ocr_diagnostics["ocr_dpi_attempts"] = attempt
+                                    ocr_diagnostics["ocr_dpi_used"] = dpi
                                 if ocr_cache is not None:
                                     ocr_cache.put(page_number, ocr_text)
                             ocr_quality = assess_text(
@@ -529,6 +539,10 @@ def convert_pdf(
                     hallucination = ocr_diagnostics.get("chat_hallucination")
                     if hallucination:
                         anomalies.append(f"llm_chat_hallucination_{hallucination}")
+                    if ocr_diagnostics.get("ocr_dpi_attempts"):
+                        anomalies.append(
+                            f"ocr_rerendered_at_{ocr_diagnostics['ocr_dpi_used']}dpi"
+                        )
                     report = PageReport(
                         page_number=page_number,
                         width_points=round(width, 4),

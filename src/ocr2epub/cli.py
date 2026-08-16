@@ -64,6 +64,13 @@ def _add_conversion_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--ocr-languages", help="Tesseract language expression, e.g. chi_tra+eng")
     parser.add_argument("--ocr-dpi", type=int)
+    parser.add_argument(
+        "--ocr-retry-dpis",
+        help=(
+            "Comma-separated render resolutions retried when a page comes back derailed "
+            "(default 400,500,350; empty string disables retrying)"
+        ),
+    )
     parser.add_argument("--tesseract-psm", type=int)
     parser.add_argument(
         "--ocr-llm-endpoint",
@@ -278,6 +285,7 @@ def _conversion_overrides(namespace: argparse.Namespace) -> dict[str, Any]:
         "ocr_backend",
         "ocr_languages",
         "ocr_dpi",
+        "ocr_retry_dpis",
         "tesseract_psm",
         "ocr_llm_endpoint",
         "ocr_llm_model",
