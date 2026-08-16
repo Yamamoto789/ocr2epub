@@ -49,6 +49,10 @@ class ConversionConfig:
     # model that garbles a page at one resolution often reads it cleanly at another,
     # so re-rendering is far more effective than repeating the identical request.
     ocr_retry_dpis: str = "400,500,350"
+    # "auto" reports vertical typesetting in the QA summary without changing how the
+    # book is read; "on" also switches to the right-to-left column prompt; "off"
+    # skips the probe entirely.
+    vertical_text_mode: str = "auto"
     tesseract_psm: int = 3
     disable_ocr: bool = False
     force_ocr: bool = False
@@ -111,6 +115,8 @@ class ConversionConfig:
             raise ConfigurationError("image_dpi must be between 72 and 600")
         if self.ocr_dpi < 100 or self.ocr_dpi > 600:
             raise ConfigurationError("ocr_dpi must be between 100 and 600")
+        if self.vertical_text_mode not in {"auto", "on", "off"}:
+            raise ConfigurationError("vertical_text_mode must be auto, on, or off")
         for dpi in self.retry_dpis():
             if dpi < 100 or dpi > 600:
                 raise ConfigurationError("ocr_retry_dpis entries must be between 100 and 600")

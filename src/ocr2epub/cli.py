@@ -65,6 +65,14 @@ def _add_conversion_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ocr-languages", help="Tesseract language expression, e.g. chi_tra+eng")
     parser.add_argument("--ocr-dpi", type=int)
     parser.add_argument(
+        "--vertical-text-mode",
+        choices=("auto", "on", "off"),
+        help=(
+            "Vertical (竖排) typesetting: auto reports it in the QA summary (default), "
+            "on also switches to the right-to-left column prompt, off skips the probe"
+        ),
+    )
+    parser.add_argument(
         "--ocr-retry-dpis",
         help=(
             "Comma-separated render resolutions retried when a page comes back derailed "
@@ -286,6 +294,7 @@ def _conversion_overrides(namespace: argparse.Namespace) -> dict[str, Any]:
         "ocr_languages",
         "ocr_dpi",
         "ocr_retry_dpis",
+        "vertical_text_mode",
         "tesseract_psm",
         "ocr_llm_endpoint",
         "ocr_llm_model",

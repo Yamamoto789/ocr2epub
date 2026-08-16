@@ -27,6 +27,7 @@ from .llm import review_flagged_pages
 from .models import PageImageAsset, PageReport, PageText, QAReport, QualityAssessment, WordBox
 from .ocr import OCRBackend, create_ocr_backend
 from .ocr.llm_vision import TABLE_PROMPT, LLMVisionOCRBackend
+from .ocr.reading_order import VERTICAL_TRANSCRIPTION_PROMPT, detect_vertical_layout
 from .ocr_cache import OCRResultCache, cache_fingerprint
 from .pdf import PDFSource
 from .quality import assess_text, choose_text
@@ -128,6 +129,52 @@ def _words_to_text(words: tuple[WordBox, ...]) -> str:
         )
         for _, items in sorted(grouped.items())
     )
+
+
+def _probe_book_orientation(
+    source: PDFSource,
+    selected_pages: list[int],
+    workspace: Path,
+    *,
+    samples: int = 3,
+    dpi: int = 150,
+) -> bool | None:
+    """Vote on whether a book is vertically typeset, from a few sampled pages.
+
+    Sampling is spread across the book so a vertical run of plates or a blank
+    front matter page cannot decide it alone. Pages too sparse to judge abstain,
+    and an even split returns ``None`` so the caller keeps its default.
+    """
+
+    if not selected_pages:
+        return None
+    probe_directory = workspace / "orientation"
+    probe_directory.mkdir(parents=True, exist_ok=True)
+    step = max(1, len(selected_pages) // (samples + 1))
+    candidates = selected_pages[step::step][:samples] or selected_pages[:1]
+
+    votes: list[bool] = []
+    probe_path = probe_directory / "probe.png"
+    try:
+        for page_number in candidates:
+            try:
+                source.render_ocr_image(page_number, probe_path, dpi=dpi)
+            except Ocr2EpubError:
+                continue
+            verdict = detect_vertical_layout(probe_path)
+            if verdict is not None:
+                votes.append(verdict)
+    finally:
+        probe_path.unlink(missing_ok=True)
+        with suppress(OSError):
+            probe_directory.rmdir()
+
+    if not votes:
+        return None
+    vertical = sum(votes)
+    if vertical * 2 == len(votes):
+        return None
+    return vertical * 2 > len(votes)
 
 
 def _extract_tables_with_llm(
@@ -309,6 +356,21 @@ def convert_pdf(
                 layout_directory = workspace / "layout"
                 if layout_detector is not None:
                     layout_directory.mkdir(parents=True, exist_ok=True)
+                # Vertical typesetting is a property of the edition, not of a page, so
+                # it is probed once from sampled pages and then fixes the prompt for the
+                # whole book. An explicit prompt always wins.
+                effective_llm_prompt = config.ocr_llm_prompt
+                vertical_layout: bool | None = None
+                if config.vertical_text_mode != "off":
+                    vertical_layout = _probe_book_orientation(source, selected_pages, workspace)
+                # Detection only reports; it does not change how the book is read. The
+                # vertical prompt was measured against the default on a 竖排 edition and
+                # moved which pages derailed without reducing how many, so imposing it
+                # would trade one set of lost pages for another. It stays one flag away
+                # for a book where it demonstrably helps.
+                if config.vertical_text_mode == "on" and config.ocr_llm_prompt is None:
+                    effective_llm_prompt = VERTICAL_TRANSCRIPTION_PROMPT
+
                 # Eagerly create the LLM OCR backend when layout detection is enabled so
                 # table regions can be routed to it even on pages whose main text needed
                 # no OCR fallback. Tesseract stays lazy (created on first OCR need).
@@ -325,7 +387,7 @@ def convert_pdf(
                         llm_provider=config.ocr_llm_provider,
                         llm_api_key_env=config.ocr_llm_api_key_env,
                         llm_allowed_hosts=config.ocr_llm_allowed_hosts,
-                        llm_prompt=config.ocr_llm_prompt,
+                        llm_prompt=effective_llm_prompt,
                         llm_detail=config.ocr_llm_detail,
                         llm_max_output_tokens=config.ocr_llm_max_output_tokens,
                         llm_timeout_seconds=config.ocr_llm_timeout_seconds,
@@ -390,7 +452,7 @@ def convert_pdf(
                                         llm_provider=config.ocr_llm_provider,
                                         llm_api_key_env=config.ocr_llm_api_key_env,
                                         llm_allowed_hosts=config.ocr_llm_allowed_hosts,
-                                        llm_prompt=config.ocr_llm_prompt,
+                                        llm_prompt=effective_llm_prompt,
                                         llm_detail=config.ocr_llm_detail,
                                         llm_max_output_tokens=config.ocr_llm_max_output_tokens,
                                         llm_timeout_seconds=config.ocr_llm_timeout_seconds,
@@ -819,6 +881,7 @@ def convert_pdf(
                     reports=reports,
                     backend_info=backend_info,
                     layout_info=layout_info,
+                    vertical_layout=vertical_layout,
                     llm_summary=llm_summary,
                     contract=contract,
                     structure=structure_summary,
@@ -882,6 +945,7 @@ def _build_qa_report(
     reports: list[PageReport],
     backend_info: dict[str, Any] | None,
     layout_info: dict[str, Any] | None,
+    vertical_layout: bool | None,
     llm_summary: dict[str, Any],
     contract: dict[str, Any],
     structure: dict[str, Any],
@@ -918,6 +982,7 @@ def _build_qa_report(
             layout_info.get("version", layout_info.get("backend", "unknown"))
         )
     summary: dict[str, Any] = {
+        "vertical_layout_detected": vertical_layout,
         "input_pages": source.page_count,
         "selected_pages": len(selected_pages),
         "text_source_pages": source_counts,

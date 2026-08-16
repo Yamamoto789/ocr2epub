@@ -363,17 +363,50 @@ def looks_like_chat_hallucination(text: str) -> bool:
     return sum(1 for marker in _CHAT_MARKERS if marker in head) >= 2
 
 
+# Sentences the model writes *about* the page instead of transcribing it. Kept
+# deliberately narrow: each pattern names the artefact itself ("this text", "this
+# image"), so a book that merely discusses machine translation is untouched. The
+# 系統 false positive is the standing reminder that a loose pattern silently
+# refuses good pages.
+_INJECTED_META_SENTENCE = re.compile(
+    r"[^。！？\n]*(?:"
+    r"[此本][文圖图][本字片]?[为為是][^。\n]{0,12}(?:机器|機器)翻[译譯]"
+    r"|(?:机器|機器)翻[译譯][，,][^。\n]{0,20}(?:不准确|不準確|不完整)"
+    r"|可能不准确或不完整"
+    r"|[以下上]{2}(?:内容|內容)[为為由][^。\n]{0,12}(?:生成|翻[译譯])"
+    r")[^。！？\n]*[。！？]?"
+)
+
+
+def strip_injected_meta_sentences(text: str) -> tuple[str, int]:
+    """Remove sentences the model added about the transcription, not from the page.
+
+    DeepSeek-OCR sometimes prefixes a page with a disclaimer of its own
+    ("此文本为机器翻译，可能不准确或不完整。"). The surrounding transcription is
+    usually sound, so the sentence is cut rather than the page discarded.
+    """
+
+    cleaned, removed = _INJECTED_META_SENTENCE.subn("", text)
+    if not removed:
+        return text, 0
+    # Cutting a leading sentence can leave the line indented or blank.
+    cleaned = "\n".join(line.rstrip() for line in cleaned.splitlines())
+    return cleaned.strip("\n"), removed
+
+
 def sanitize_transcription(text: str) -> str:
     """Full cleanup for page transcriptions from OCR-tuned VLMs.
 
     Applies markup stripping, drops leaked chat-role labels from the top of the
-    page, and collapses repetition loops.
+    page, removes sentences the model wrote about the page, and collapses
+    repetition loops.
     """
 
     stripped = strip_markdown_artifacts(text)
     lines = _drop_leading_role_labels(stripped.splitlines())
     lines = _collapse_repetition(lines)
     joined = _strip_leading_template_debris("\n".join(lines))
+    joined, _ = strip_injected_meta_sentences(joined)
     return collapse_page_self_duplication(joined)
 
 
