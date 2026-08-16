@@ -4,7 +4,7 @@ import math
 import re
 import unicodedata
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from statistics import median
 from typing import cast
 
@@ -166,13 +166,48 @@ def remove_running_text(
     )
 
 
+def targets_traditional_chinese(language: str) -> bool:
+    normalized_language = language.strip().lower()
+    return normalized_language.startswith("zh-hant") or normalized_language in {"zh-hk", "zh-tw"}
+
+
 def normalize_publication_text(text: str, *, language: str) -> str:
     """Normalize Chinese metadata without changing non-Traditional publications."""
 
-    normalized_language = language.strip().lower()
-    if normalized_language.startswith("zh-hant") or normalized_language in {"zh-hk", "zh-tw"}:
+    if targets_traditional_chinese(language):
         return cast(str, _S2T.convert(text))
     return text
+
+
+def normalize_page_text(page_text: PageText, *, language: str) -> tuple[PageText, int]:
+    """Convert stray Simplified characters in body text of a Traditional publication.
+
+    A vision OCR model transcribing a Traditional book emits an occasional Simplified
+    character, which is a transcription error rather than a faithful reading. Metadata
+    was already normalized; body text was not, so those characters reached the page.
+
+    Words are converted individually so each box keeps describing its own glyphs, and
+    the count of changed words is returned for the QA report. Publications that are not
+    declared Traditional are returned untouched.
+    """
+
+    if not targets_traditional_chinese(language) or not page_text.text:
+        return page_text, 0
+
+    converted_text = cast(str, _S2T.convert(page_text.text))
+    converted_words = []
+    changed = 0
+    for word in page_text.words:
+        converted_word = cast(str, _S2T.convert(word.text))
+        if converted_word != word.text:
+            changed += 1
+            converted_words.append(replace(word, text=converted_word))
+        else:
+            converted_words.append(word)
+
+    if converted_text == page_text.text and not changed:
+        return page_text, 0
+    return replace(page_text, text=converted_text, words=tuple(converted_words)), changed
 
 
 def normalize_bookmarks(

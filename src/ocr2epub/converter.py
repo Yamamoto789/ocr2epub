@@ -35,6 +35,7 @@ from .structure import (
     RunningTextResult,
     detect_toc_candidates,
     normalize_bookmarks,
+    normalize_page_text,
     normalize_publication_text,
     remove_running_text,
 )
@@ -460,6 +461,12 @@ def convert_pdf(
                         if choice_reason is not None:
                             fallback_reason = choice_reason
 
+                    # Applied after the OCR cache, so re-running a book does not have to
+                    # re-transcribe it, and the cache keeps the model's raw reading.
+                    selected_text, simplified_converted = normalize_page_text(
+                        selected_text, language=config.language
+                    )
+
                     layout_regions: tuple[LayoutRegion, ...] = ()
                     layout_diagnostics: dict[str, Any] = {}
                     # Run layout detection on every non-blank page. ``blank`` is only probed
@@ -542,6 +549,10 @@ def convert_pdf(
                     if ocr_diagnostics.get("ocr_dpi_attempts"):
                         anomalies.append(
                             f"ocr_rerendered_at_{ocr_diagnostics['ocr_dpi_used']}dpi"
+                        )
+                    if simplified_converted:
+                        anomalies.append(
+                            f"simplified_characters_normalized_{simplified_converted}"
                         )
                     report = PageReport(
                         page_number=page_number,
