@@ -202,7 +202,23 @@ def _extract_tables_with_llm(
     table is still retained as an illustration when ``layout_retain_tables`` is set).
     """
 
-    table_regions = [r for r in regions if r.label == "table" and r.area > 0]
+    # A layout model trained on modern documents reads a page of dense CJK body text
+    # as a grid and labels the whole text block "table", confidently and on most
+    # pages of some books. Transcribing those regions costs a request each and
+    # returns prose that never parses as a table, so a region covering most of the
+    # page is treated as the text block it is. Measured on two sample books the
+    # spurious regions covered 0.59-0.88 of the page, while a real illustration
+    # covered 0.04. The cost of the guard is structured markup for a table that
+    # genuinely fills a page; its text is still transcribed as ordinary page text.
+    width, height = source.geometry(page_number)
+    page_area = width * height
+    table_regions = [
+        r
+        for r in regions
+        if r.label == "table"
+        and r.area > 0
+        and (page_area <= 0 or r.area / page_area < config.layout_table_max_page_fraction)
+    ]
     if not table_regions:
         return ()
     table_directory = workspace / "tables"

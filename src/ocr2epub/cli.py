@@ -158,6 +158,14 @@ def _add_conversion_options(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Also keep table images alongside structured XHTML tables",
     )
+    parser.add_argument(
+        "--layout-table-max-page-fraction",
+        type=float,
+        help=(
+            "Ignore detected table regions covering more than this share of the page; "
+            "they are body text a layout model misread as a grid (default 0.55, 1.0 disables)"
+        ),
+    )
     parser.add_argument("--minimum-text-characters", type=int)
     parser.add_argument("--quality-threshold", type=float)
     parser.add_argument("--ocr-improvement-margin", type=float)
@@ -317,6 +325,7 @@ def _conversion_overrides(namespace: argparse.Namespace) -> dict[str, Any]:
         "layout_enable_mkldnn",
         "layout_ignore_seal",
         "layout_retain_tables",
+        "layout_table_max_page_fraction",
         "disable_ocr",
         "force_ocr",
         "minimum_text_characters",

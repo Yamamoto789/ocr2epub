@@ -77,6 +77,9 @@ class ConversionConfig:
     layout_enable_mkldnn: bool = True
     layout_ignore_seal: bool = True
     layout_retain_tables: bool = False
+    # A "table" region larger than this share of the page is the body text block,
+    # not a table; it is not sent for table extraction. 1.0 disables the guard.
+    layout_table_max_page_fraction: float = 0.55
     minimum_text_characters: int = 12
     quality_threshold: float = 0.72
     ocr_improvement_margin: float = 0.03
@@ -115,6 +118,10 @@ class ConversionConfig:
             raise ConfigurationError("image_dpi must be between 72 and 600")
         if self.ocr_dpi < 100 or self.ocr_dpi > 600:
             raise ConfigurationError("ocr_dpi must be between 100 and 600")
+        if not 0.0 < self.layout_table_max_page_fraction <= 1.0:
+            raise ConfigurationError(
+                "layout_table_max_page_fraction must be greater than 0 and at most 1"
+            )
         if self.vertical_text_mode not in {"auto", "on", "off"}:
             raise ConfigurationError("vertical_text_mode must be auto, on, or off")
         for dpi in self.retry_dpis():
