@@ -166,6 +166,41 @@ def remove_running_text(
     )
 
 
+_T2S_SCRIPT = OpenCC("t2s")
+
+
+def detect_body_script(text: str, *, minimum_evidence: int = 12) -> str | None:
+    """Identify the script a passage is actually written in.
+
+    A character counts as evidence only when it survives one conversion and not
+    the other: 「說」 is Traditional because simplifying it changes it, 「说」 is
+    Simplified for the mirror reason, and the majority of Chinese characters —
+    identical in both scripts — say nothing and are ignored. Returns ``None``
+    when too few deciding characters appear to be worth a verdict, which is the
+    usual answer for a page of English, numerals, or classical text that happens
+    to use no divergent forms.
+    """
+
+    traditional = 0
+    simplified = 0
+    for character in text:
+        if not "一" <= character <= "鿿":
+            continue
+        if _T2S_SCRIPT.convert(character) != character:
+            traditional += 1
+        elif _S2T.convert(character) != character:
+            simplified += 1
+
+    total = traditional + simplified
+    if total < minimum_evidence:
+        return None
+    if traditional >= total * 0.75:
+        return "traditional"
+    if simplified >= total * 0.75:
+        return "simplified"
+    return "mixed"
+
+
 def targets_traditional_chinese(language: str) -> bool:
     normalized_language = language.strip().lower()
     return normalized_language.startswith("zh-hant") or normalized_language in {"zh-hk", "zh-tw"}

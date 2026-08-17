@@ -34,11 +34,13 @@ from .quality import assess_text, choose_text
 from .structure import (
     PageStructureInput,
     RunningTextResult,
+    detect_body_script,
     detect_toc_candidates,
     normalize_bookmarks,
     normalize_page_text,
     normalize_publication_text,
     remove_running_text,
+    targets_traditional_chinese,
 )
 from .tables import parse_markdown_table, to_epub_table
 from .util import (
@@ -53,6 +55,10 @@ from .util import (
 )
 
 ProgressCallback = Callable[[dict[str, Any]], None]
+
+# Enough body text to decide Traditional vs Simplified many times over, while
+# keeping a 600-page book from accumulating its whole text just to be counted.
+_SCRIPT_EVIDENCE_CHARACTERS = 20_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -359,6 +365,8 @@ def convert_pdf(
                 # Vertical typesetting is a property of the edition, not of a page, so
                 # it is probed once from sampled pages and then fixes the prompt for the
                 # whole book. An explicit prompt always wins.
+                script_evidence: list[str] = []
+                script_evidence_characters = 0
                 effective_llm_prompt = config.ocr_llm_prompt
                 vertical_layout: bool | None = None
                 if config.vertical_text_mode != "off":
@@ -522,6 +530,12 @@ def convert_pdf(
                         )
                         if choice_reason is not None:
                             fallback_reason = choice_reason
+
+                    # Sampled before normalization: converting the page first would make
+                    # every book look Traditional and the verdict meaningless.
+                    if script_evidence_characters < _SCRIPT_EVIDENCE_CHARACTERS:
+                        script_evidence.append(selected_text.text)
+                        script_evidence_characters += len(selected_text.text)
 
                     # Applied after the OCR cache, so re-running a book does not have to
                     # re-transcribe it, and the cache keeps the model's raw reading.
@@ -882,6 +896,7 @@ def convert_pdf(
                     backend_info=backend_info,
                     layout_info=layout_info,
                     vertical_layout=vertical_layout,
+                    body_script=detect_body_script("\n".join(script_evidence)),
                     llm_summary=llm_summary,
                     contract=contract,
                     structure=structure_summary,
@@ -946,6 +961,7 @@ def _build_qa_report(
     backend_info: dict[str, Any] | None,
     layout_info: dict[str, Any] | None,
     vertical_layout: bool | None,
+    body_script: str | None,
     llm_summary: dict[str, Any],
     contract: dict[str, Any],
     structure: dict[str, Any],
@@ -983,6 +999,12 @@ def _build_qa_report(
         )
     summary: dict[str, Any] = {
         "vertical_layout_detected": vertical_layout,
+        "body_script": body_script,
+        "body_script_matches_language": (
+            None
+            if body_script is None or body_script == "mixed"
+            else (body_script == "traditional") == targets_traditional_chinese(config.language)
+        ),
         "input_pages": source.page_count,
         "selected_pages": len(selected_pages),
         "text_source_pages": source_counts,
