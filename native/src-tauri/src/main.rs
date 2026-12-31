@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     io::BufReader,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
     sync::{Arc, Mutex},
 };
@@ -38,29 +38,16 @@ impl Desk {
                 .unwrap_or_else(|_| home.clone())
                 .join("OCR2EPUB")
         };
-        let engine = paths.resource_dir()?.join("engine");
-        let mut python = engine.join(if cfg!(windows) {
-            "runtime/python.exe"
-        } else {
-            "runtime/bin/python3.12"
-        });
-        let mut worker = engine.join("app/worker.py");
-        let bundled = python.is_file();
-        if cfg!(debug_assertions) && !bundled {
-            let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let engine = if cfg!(debug_assertions) {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .parent()
                 .unwrap()
-                .parent()
-                .unwrap();
-            python = project.join(if cfg!(windows) {
-                ".venv/Scripts/python.exe"
-            } else {
-                ".venv/bin/python"
-            });
-            worker = project.join("native/worker.py");
-        }
+                .join("runtime")
+        } else {
+            paths.resource_dir()?.join("engine")
+        };
         Ok(Self {
-            runner: Runner::new(python, worker, bundled),
+            runner: Runner::new(scheduler::engine_path(&engine)),
             home,
             folder: Arc::new(Mutex::new(folder)),
             last_output: Default::default(),
@@ -174,7 +161,7 @@ async fn convert(
     .map_err(err)?
 }
 
-// Keep coordinates, model predictions and the full report on disk. The
+// Keep coordinates and the full report on disk. The
 // interface only needs the snippets that the user can compare to the scan.
 #[derive(Deserialize, serde::Serialize)]
 struct Difference {
@@ -183,6 +170,13 @@ struct Difference {
     original: String,
     after: String,
     candidate: String,
+    lm: Option<Prediction>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct Prediction {
+    top: Option<String>,
+    signal: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -200,7 +194,14 @@ async fn differences(desk: State<'_, Desk>) -> Result<Vec<Difference>, String> {
         .ok_or("尚未產生檔案")?;
     tauri::async_runtime::spawn_blocking(move || {
         let file = std::fs::File::open(folder.join("proof/proof.json")).map_err(err)?;
-        let report: Report = serde_json::from_reader(BufReader::new(file)).map_err(err)?;
+        let mut report: Report = serde_json::from_reader(BufReader::new(file)).map_err(err)?;
+        // Preserve reading order within each group. Keep the on-disk offsets in page order.
+        report.issues.sort_by_key(|item| {
+            !matches!(
+                item.lm.as_ref().and_then(|lm| lm.signal.as_deref()),
+                Some("ocr_agrees" | "possible_gap" | "context_only")
+            )
+        });
         Ok(report.issues)
     })
     .await

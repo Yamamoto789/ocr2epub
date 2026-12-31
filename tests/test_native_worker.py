@@ -1,4 +1,4 @@
-"""Exercise the desktop JSON boundary using generated PDFs only."""
+"""Keep the alpha.2 reference workflow covered using generated PDFs only."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-WORKER = Path(__file__).resolve().parents[1] / "native/worker.py"
+WORKER = Path(__file__).resolve().parents[1] / "tests/reference/alpha2_worker.py"
 
 
 def request(**payload):

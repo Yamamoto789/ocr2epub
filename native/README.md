@@ -1,4 +1,4 @@
-# OCR2EPUB Next · 0.5.0-alpha.2
+# OCR2EPUB Next · 0.5.0-alpha.3
 
 Next 是可與 v0.4.0 並存的 Tauri 2 桌面版。正式建置會將 React 與 TypeScript 前端嵌入執行檔，使用系統 WebView，不需啟動 Streamlit、連上網站或另裝 Python。原本的 CLI、網頁試用版與桌面版仍可單獨使用。
 
@@ -8,60 +8,69 @@ Next 是可與 v0.4.0 並存的 Tauri 2 桌面版。正式建置會將 React 與
 - Windows 10 / 11 x64 需要 WebView2 Runtime 和 Visual C++ x64 Runtime。解壓縮整個目錄後啟動 `OCR2EPUB Next.exe`，保留相鄰的引擎目錄及 DLL。測試版未簽章。
 - 拖入一份 PDF 或按「選擇 PDF」，設定書名、繁中、簡中或英文，選整本或輸入頁碼，例如 `1-5,8,12`。支援本機 Tesseract，Mac 預設使用 Apple Vision。關閉「重新辨識文字」會優先沿用可用的 PDF 文字層。
 - 「多輪校對報告」限整本書。選用 Apple Vision 時會比對兩種 Vision 解析度和兩種 Tesseract 設定。單用 Tesseract 時會比對兩種 Tesseract 設定。中文會再以離線 BERT 評分。完成後按差異可查看原頁，每批顯示 30 筆。候選字需由人判斷，這版不會套用修改。
-- 預設輸出到文件目錄下的 OCR2EPUB。每次會建立獨立子目錄。請閱讀最終的 `書名.epub`，另有中間版本 `書名.base.epub`、驗收報告及選用的 `proof/proof.json`。校對失敗時會保留已轉好的 EPUB 並提示。
+- 預設輸出到文件目錄下的 OCR2EPUB。每次會建立獨立子目錄。請閱讀最終的 `書名.epub`，另有逐頁文字 `pages.json`、驗收報告 `acceptance.json`及選用的 `proof/proof.json`。校對失敗時會保留已轉好的 EPUB 並提示。
 - 停止會中止目前的工作程序，未完成的目錄可能包含中間檔。重新選擇相同的 PDF 和辨識設定即可重用已快取的頁面。輸出和快取可能含有書稿文字，請選擇合適的本機目錄。若系統把「文件」同步至雲端，請自行改選非同步目錄。
 
 ## 並行處理與模型精度
 
 - 「並行程序上限」預設為自動。依作業系統提供的可用邏輯核心數取一半，最少一個、最多四個。介面在自動模式下會讓少於八頁的文件或輸入單一頁碼的任務依序執行。低記憶體電腦可手動選 1。這個設定限制同時執行的工作程序數，模型內部仍可使用多個執行緒。
-- 開啟「重新辨識文字」並選 Tesseract 時，Rust 先把所選頁碼交錯分給不同程序，每個程序獨立開啟 PDF 並重用自己的 Tesseract 實例。智慧選字仍由原先的轉檔流程判斷是否進行 OCR，避免預先辨識不需要的頁面。
-- 啟用多輪校對時，Rust 會在 EPUB 產生後並行安排 Tesseract 300 和 400 DPI、選用的 Vision 360 DPI 及 BERT。Vision 288 DPI 會優先重用轉檔結果。多程序進度按各工作完成比例加總，並非預計剩餘時間。快取接近完整時可跳過並行準備。最後依頁序驗證快取、補跑遺漏或失敗的頁面並產生報告。若校對仍失敗，可保留已轉好的 EPUB。
-- 「BERT 批次大小」只在中文多輪校對顯示。預設 1 沿用既有計算方式。2 至 4 將同一個文字視窗內的多組遮罩合併推理。量化模型的輸出可能改變，亦可能耗用更多記憶體或變慢。不同批次大小各自快取。命令列與 Python 可使用環境變數 `OCR2EPUB_BERT_BATCH`。桌面版由視窗設定決定。
-- 若要測量首次速度，請使用新目錄。若要測量重跑，保持 PDF、書名、辨識設定及快取目錄不變。校對報告的 scans 統計來自最後驗證階段，包含同次工作預先寫入的頁面。下方基準程式的 preparation 則列出預先執行的各項工作與耗時。並行工作時間彼此重疊，請用最末筆 elapsed 作為全程秒數。
+- 開啟「重新辨識文字」並選 Tesseract 時，Rust 先把所選頁碼交錯分給不同程序，每個程序獨立開啟 PDF 並重用自己的 Tesseract 實例。智慧選字會逐頁檢查內嵌文字層再決定是否進行 OCR，避免預先辨識不需要的頁面。
+- 啟用多輪校對時，Rust 會在 EPUB 產生後並行安排 Tesseract 300 和 400 DPI、選用的 Vision 360 DPI 及 BERT。Vision 288 DPI 會優先重用轉檔結果。多程序進度按各工作完成比例加總，並非預計剩餘時間。各程序先驗證快取，僅重算缺少或無效的資料。最後依頁序驗證快取、補跑遺漏或失敗的頁面並產生報告。若校對仍失敗，可保留已轉好的 EPUB。
+- 「BERT 批次大小」只在中文多輪校對顯示。預設 1 沿用既有計算方式。2 至 4 將同一個文字視窗內的多組遮罩合併推理。量化模型的輸出可能改變，亦可能耗用更多記憶體或變慢。不同批次大小各自快取。桌面版由視窗設定決定。
+- 若要測量首次速度，請使用新目錄。若要測量重跑，保持 PDF、書名、辨識設定及快取目錄不變。校對報告的 scans 記錄各輪的文字頁數。下方基準程式的 preparation 則列出預先執行的各項工作與耗時。並行工作時間彼此重疊，請用最末筆 elapsed 作為全程秒數。
 
 ## 程式邊界
 
 `src/main.tsx` 負責預覽、狀態與校對清單。Rust 的 `src-tauri/src/main.rs` 與 `src-tauri/src/scheduler.rs` 管理檔案選擇、工作程序、取消、進度通道和上一次輸出的校對資料。每次只容許一項工作。執行檔與引擎位置由 Rust 決定。前端沒有通用 shell 或檔案系統權限。
 
-`worker.py` 從標準輸入接收一個 UTF-8 JSON 請求，以 `OCR2EPUB:` 為行首回傳 JSON 進度、結果或錯誤。僅開放本機引擎。沿用專案的 PDF 解析、OCR、EPUB 產生器及語言模型。轉檔和校對共用同一個逐頁快取，依 PDF 摘要和引擎參數區分。快取位於 Tauri 本機應用程式資料目錄的 `com.yamamoto789.ocr2epub.next/cache`。預覽每次只會渲染所選的一頁。
+桌面程式只會啟動同一套件內的 `ocr2epub-engine`。這是每個請求一個程序的 Rust 執行檔，從標準輸入讀取一份 UTF-8 JSON，以 `OCR2EPUB:` 為行首回傳進度、結果或錯誤。處理書稿無需 Node、Python 或網路。舊版 Python 程式保留供 CLI、Streamlit 和回歸對照使用。
 
-## 開發與測試
+- PDFium 在每個程序內開啟一份來源文件，單頁產生預覽或 OCR 像素。OCR 會使用 Tesseract C API 或 macOS 的 Vision。Vision 由極小的 Objective-C 橋接層發送系統請求。程式使用本機 OCR 語言資料，中文校對會比對模型和詞表的 SHA-256。
+- 逐頁 OCR 快取按 PDF 內容、語言、辨識輪次、頁碼和快取版本分開，重讀時檢查完整性。模型快取另以 EPUB、模型版本、批次和原文核對。各程序分開讀取整份 PDF，記憶體不足時設為單程序。
+- Rust 產生可重排 EPUB 3。文字頁依英文或中文標點重排，低信心短文或疑似只有頁尾的頁面保留原圖。這是一般橫排書籍的測試版，插圖和正文混排、直排、多欄、表格與公式仍需核對。更換 PDF 渲染與段落處理後，OCR 結果可能與 alpha.2 不同，舊校對決定不可直接套用。
+- 校對清單會優先顯示模型提示，分別列出 OCR 候選與 BERT 預測。報告提供頁碼和字元位置，沒有逐字框座標。轉換驗收只涵蓋格式、頁面與可疑文字，無法證明正確率。
 
-在專案根目錄準備 Python 3.12 的 `.venv`，安裝 Node 22.12+、Rust stable、平台建置工具及 Tesseract（含需要的語言資料）。Windows 使用 MSVC 工具鏈。開發模式的中文校對需按 [模型說明](../LOCAL-PROOF.md) 備妥 `.models/bert-base-chinese`。
+## 開發與驗證
+
+在 native 目錄使用 Node 22.12 以上、Rust stable、平台 C 編譯工具與 Tauri 2 系統依賴。Windows 使用 MSVC。以下為發行模式建置，預設兩個 crate 各自使用 target 目錄。使用 CARGO_TARGET_DIR 時請相應調整路徑。
 
 ```sh
-python -m venv .venv
-.venv/bin/python -m pip install -e '.[local-lm,dev]'
-.venv/bin/python -m pytest tests/test_native_worker.py
-cd native
 npm ci
-npm run tauri dev
-```
-
-Windows 將 `.venv/bin/python` 換成 `.venv\Scripts\python.exe`。開發時 Vite 只綁定 127.0.0.1 的 1420 埠。關閉開發版後可在 native 目錄建置。
-
-```sh
 npm run build
-cargo test --manifest-path src-tauri/Cargo.toml --locked --release --features custom-protocol
-cargo build --manifest-path src-tauri/Cargo.toml --locked --release --features custom-protocol
+cargo build --locked --release --manifest-path engine/Cargo.toml
+cargo build --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
+cargo test --locked --release --manifest-path engine/Cargo.toml
+cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 ```
 
-## 離線打包
+### 準備離線依賴
 
-將對應平台原始 v0.4.0 ZIP 放到指定的 base 目錄。打包腳本會驗證 SHA-256，取用可攜式執行環境、字庫、BERT 模型及第三方聲明，排除舊版 Streamlit 介面和大型表格套件，並放入目前版本的 Python 程式。使用空白輸出目錄。以下各自在對應平台執行，若有設定 CARGO_TARGET_DIR 請調整執行檔路徑。
+專案根目錄下的 `resource/tessdata_fast` 應含 eng、chi_sim、chi_tra 三個 traineddata，`.models/bert-base-chinese` 應含 model_quantized.onnx 和 vocab.txt。可沿用舊版資料，參考 [模型說明](../LOCAL-PROOF.md)。打包只讀取這五個資料檔。建立獨立的 deps 目錄，將各平台對應的原生函式庫與授權聲明放入。
+
+- macOS arm64 需要 libpdfium.dylib、libonnxruntime.dylib 及 Homebrew Tesseract 5。可用 TESSERACT_DYLIB 指定其他安裝位置。打包時收集其依賴，改成隨應用程式載入，再以 ad-hoc 簽章驗證。
+- Windows x64 需要 pdfium.dll、onnxruntime.dll、tesseract50.dll 及 leptonica-1.82.0.dll。GNU 建置時 WebView2Loader.dll 應在主程式旁。
+- 本次驗證取用 pypdfium2 發行檔內的 PDFium 原生庫（macOS 5.9.0 和 Windows 5.16.1）、ONNX Runtime 1.32.0 的原生庫及 Windows NuGet Tesseract 5.2.0 的 x64 DLL。毋須安裝 Python 套件。請將對應的聲明、授權及第三方文件放在 deps/licenses。測試包尚未公證，對外發行前須複查授權、簽章及實機測試。
+
+### 打包與執行
+
+以下兩組命令各在相應平台執行，使用尚未建立套件的輸出路徑。開發模式可以把打包後的 engine 資料夾複製為 native/runtime，再執行 `npm run tauri dev`。
 
 ```sh
-python package.py --platform macos --base ../../OCR2EPUB-v0.4.0 --binary src-tauri/target/release/ocr2epub-native --out ../../next-mac
-"../../next-mac/OCR2EPUB Next.app/Contents/MacOS/ocr2epub-native" --self-test
+node package.mjs macos src-tauri/target/release/ocr2epub-native engine/target/release/ocr2epub-engine deps ../../next-mac
+app="../../next-mac/OCR2EPUB Next.app/Contents"
+node test-engine.mjs "$app/Resources/engine/ocr2epub-engine"
+OCR2EPUB_TEST_RESOURCES="$app/Resources/engine" cargo test --locked --release --manifest-path engine/Cargo.toml -- --ignored real_model
+"$app/MacOS/ocr2epub-native" --self-test
 ```
 
 ```powershell
-python package.py --platform windows --base ../../OCR2EPUB-v0.4.0 --binary src-tauri/target/release/ocr2epub-native.exe --out ../../next-win
+node package.mjs windows src-tauri/target/release/ocr2epub-native.exe engine/target/release/ocr2epub-engine.exe deps ../../next-win
+node test-engine.mjs "../../next-win/OCR2EPUB Next/engine/ocr2epub-engine.exe"
 $process = Start-Process -FilePath "../../next-win/OCR2EPUB Next/OCR2EPUB Next.exe" -ArgumentList "--self-test" -PassThru -Wait
 if ($process.ExitCode -ne 0) { throw "Desktop self-test failed" }
 ```
 
-`--self-test` 啟動實際 WebView，在系統暫存目錄中新建 `ocr2epub-test-<pid>`，建立合成英文掃描 PDF、預覽、以內附的 Tesseract 轉檔、驗證兩頁 EPUB 和校對資料並自動退出。測試檔留供診斷。公開發行前另需在兩個平台驗證解壓縮後的實際套件、簽章及第三方授權與原始碼附件。詳見 [第三方說明](../THIRD_PARTY_NOTICES.md)。
+整合測試會清空子程序的 PATH，使用合成的兩頁英文 PDF 驗證原生引擎、快取損壞修復、選頁與校對。桌面自測會開啟 WebView、預覽、強制執行 OCR 並讀回校對清單。測試輸出留在系統暫存目錄供診斷。
 
 ## 使用相同 Rust 排程測速
 

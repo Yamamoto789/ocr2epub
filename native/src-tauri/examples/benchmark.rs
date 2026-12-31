@@ -15,12 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if request["action"] != "convert" || !request["options"].is_object() {
         return Err("expected conversion".into());
     }
-    let python = engine.join(if cfg!(windows) {
-        "runtime/python.exe"
-    } else {
-        "runtime/bin/python3.12"
-    });
-    let runner = scheduler::Runner::new(python, engine.join("app/worker.py"), true);
+    let runner = scheduler::Runner::new(scheduler::engine_path(&engine));
     let start = Instant::now();
     let result = runner.run(request, &|message| {
         println!(

@@ -2,7 +2,7 @@
 
 [Live Demo](https://yamamoto789.github.io/ocr2epub/) · [macOS arm64](https://github.com/Yamamoto789/ocr2epub/releases/download/v0.4.0/OCR2EPUB-macOS-arm64.zip) · [Windows x64](https://github.com/Yamamoto789/ocr2epub/releases/download/v0.4.0/OCR2EPUB-Windows-x64.zip) · [v0.4.0](https://github.com/Yamamoto789/ocr2epub/releases/tag/v0.4.0)
 
-[OCR2EPUB Next](native/README.md) 是以 TypeScript 與 Rust 開發的 macOS 和 Windows 桌面測試版，沿用既有離線 Python 轉檔核心。上方下載連結仍為 v0.4.0。
+[OCR2EPUB Next](native/README.md) 是以 TypeScript 與 Rust 開發的 macOS 和 Windows 桌面測試版，自 alpha.3 起由 Rust 直接調用 PDFium、Tesseract、macOS Vision 與 ONNX Runtime，桌面版無需 Python。CLI 和 Streamlit 仍保留原有的 Python 核心。上方下載連結仍為 v0.4.0。
 
 線上試用版在瀏覽器中處理單頁，檔案上限 30 MB。整本轉換請下載桌面版，完整解壓後開啟 OCR2EPUB。兩版均內建 Tesseract、五種語言資料和中文 BERT。適用 Apple Silicon macOS 15.8 以上或 Windows 10／11 x64。Windows 可能需先安裝 [Microsoft Visual C++ 執行階段](https://aka.ms/vs/17/release/vc_redist.x64.exe)。[操作說明](desktop/README.md) · [授權及原始碼](THIRD_PARTY_NOTICES.md)
 

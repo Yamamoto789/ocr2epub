@@ -21,14 +21,20 @@ struct State {
 
 #[derive(Clone)]
 pub struct Runner {
-    python: PathBuf,
     worker: PathBuf,
-    bundled: bool,
     state: Arc<Mutex<State>>,
 }
 
 fn parse(line: &str) -> Option<Value> {
     serde_json::from_str(line.strip_prefix("OCR2EPUB:")?).ok()
+}
+
+pub fn engine_path(folder: &std::path::Path) -> PathBuf {
+    folder.join(if cfg!(windows) {
+        "ocr2epub-engine.exe"
+    } else {
+        "ocr2epub-engine"
+    })
 }
 
 pub fn capacity() -> usize {
@@ -53,11 +59,9 @@ fn proof_tasks(options: &Value, limit: usize, pages: usize) -> Vec<(&'static str
 }
 
 impl Runner {
-    pub fn new(python: PathBuf, worker: PathBuf, bundled: bool) -> Self {
+    pub fn new(worker: PathBuf) -> Self {
         Self {
-            python,
             worker,
-            bundled,
             state: Default::default(),
         }
     }
@@ -129,6 +133,7 @@ impl Runner {
             );
             request["epub"] = result["file"].clone();
             request["pdfHash"] = result["pdfHash"].clone();
+            request["textHash"] = result["textHash"].clone();
             request["epubHash"] = result["epubHash"].clone();
             events.extend(self.pool(&request, tasks, limit, "parallel", notify));
             request["action"] = json!("finish");
@@ -208,22 +213,13 @@ impl Runner {
     }
 
     fn call(&self, request: &Value, notify: Notify<'_>) -> Reply {
-        let mut command = Command::new(&self.python);
+        let mut command = Command::new(&self.worker);
         command
-            .args(["-I", "-B", "-u", "-X", "utf8"])
-            .arg(&self.worker)
             .current_dir(self.worker.parent().ok_or("缺少轉換核心")?)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .env("OCR2EPUB_DESKTOP", if self.bundled { "1" } else { "0" })
-            .env("OMP_THREAD_LIMIT", "1")
-            .env(
-                "OCR2EPUB_BERT_BATCH",
-                request["options"]["batch"]
-                    .as_u64()
-                    .unwrap_or(1)
-                    .to_string(),
-            );
+            .env_remove("TESSDATA_PREFIX")
+            .env("OMP_THREAD_LIMIT", "1");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -285,17 +281,21 @@ mod tests {
         use std::{fs, thread, time::Duration};
         let home = std::env::temp_dir().join(format!("worker-test-{}", std::process::id()));
         fs::create_dir(&home).unwrap();
-        let worker = home.join("stub.py");
+        use std::os::unix::fs::PermissionsExt;
+        let worker = home.join("stub");
         fs::write(
             &worker,
-            r#"import json, sys, time
-if json.load(sys.stdin)["wait"]:
-    time.sleep(10)
-print('OCR2EPUB:{"kind":"result"}')
+            r#"#!/bin/sh
+request=$(cat)
+case "$request" in
+  *'"wait":true'*) exec sleep 10 ;;
+  *) echo 'OCR2EPUB:{"kind":"result"}' ;;
+esac
 "#,
         )
         .unwrap();
-        let desk = Runner::new("python3".into(), worker, false);
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+        let desk = Runner::new(worker);
         let other = desk.clone();
         let task = thread::spawn(move || {
             other.run(json!({"wait":true,"action":"convert","options":{"force":true,"engine":"tesseract","workers":3}}), &|_|{})

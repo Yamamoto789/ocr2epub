@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE if (HERE / "src").is_dir() else HERE.parent
+ROOT = HERE if (HERE / "src").is_dir() else HERE.parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 LANGUAGES = {"zh-Hant": "chi_tra+eng", "zh-Hans": "chi_sim+eng", "en": "eng"}

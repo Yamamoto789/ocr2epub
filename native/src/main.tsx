@@ -69,7 +69,7 @@ const nameOf = (path: string) => path.split(/[\\/]/).pop()
 const explain = (error: unknown) =>
   String(error) === "CANCELLED" ? "已停止處理。下次轉換可重用已辨識的頁面。" : String(error)
 
-type Difference = { page: number; before: string; original: string; after: string; candidate: string }
+type Difference = { page: number; before: string; original: string; after: string; candidate: string; lm?: {top?: string; signal?: string} | null }
 
 function Review({
   page,
@@ -94,7 +94,7 @@ function Review({
   return (
     <div className="review">
       <div className="stat">
-        <span>按下差異可對照原頁，正文維持原樣</span>
+        <span>{items.some(i => i.lm?.signal) ? "模型疑點優先，按下可對照原頁" : "按下差異可對照原頁，正文維持原樣"}</span>
         <div className="tabs">
           <button
             aria-label="上一批差異"
@@ -121,7 +121,7 @@ function Review({
             onClick={() => navigate(item.page)}
           >
             <small>
-              {offset + i + 1} · 第 {item.page} 頁　候選「{item.candidate || "刪除"}」
+              {offset + i + 1} · 第 {item.page} 頁　OCR「{item.candidate || "刪除"}」{item.lm?.top && <strong> · BERT「{item.lm.top}」</strong>}
             </small>
             <span>
               {item.before}
