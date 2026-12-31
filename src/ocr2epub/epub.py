@@ -310,26 +310,36 @@ def _text_paragraphs(page_text: PageText) -> list[str]:
     for word in page_text.words:
         if word.text.strip():
             blocks[word.block].append(word)
-    ordered_blocks = sorted(
-        blocks.values(),
-        key=lambda words: (
-            min(word.y0 for word in words),
-            min(word.x0 for word in words),
-            min(word.order for word in words),
-        ),
+    # Vertical TSV and segmented OCR already carry reading order. A top-edge
+    # sort interleaves columns even on scans skewed by just a few pixels.
+    ordered_blocks = (
+        list(blocks.values())
+        if page_text.vertical_order
+        else sorted(
+            blocks.values(),
+            key=lambda words: (
+                min(word.y0 for word in words),
+                min(word.x0 for word in words),
+                min(word.order for word in words),
+            ),
+        )
     )
     paragraphs: list[str] = []
     for block_words in ordered_blocks:
         lines: dict[int, list[WordBox]] = defaultdict(list)
         for word in block_words:
             lines[word.line].append(word)
-        ordered_lines = sorted(
-            lines.values(),
-            key=lambda words: (
-                min(word.y0 for word in words),
-                min(word.x0 for word in words),
-                min(word.order for word in words),
-            ),
+        ordered_lines = (
+            list(lines.values())
+            if page_text.vertical_order
+            else sorted(
+                lines.values(),
+                key=lambda words: (
+                    min(word.y0 for word in words),
+                    min(word.x0 for word in words),
+                    min(word.order for word in words),
+                ),
+            )
         )
         line_texts = [
             _join_tokens(

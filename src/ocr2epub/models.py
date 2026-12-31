@@ -37,6 +37,7 @@ class PageText:
     words: tuple[WordBox, ...]
     source: TextSource
     mean_confidence: float | None = None
+    vertical_order: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +126,7 @@ class PageReport:
     ocr_psm_attempts: list[int] = field(default_factory=list)
     ocr_selected_psm: int | None = None
     ocr_sparse_text_retry_recovered_words: bool = False
+    ocr_columns: list[dict[str, Any]] = field(default_factory=list)
     layout_regions: list[dict[str, Any]] = field(default_factory=list)
     layout_diagnostics: dict[str, Any] = field(default_factory=dict)
 

@@ -122,8 +122,8 @@ class ConversionConfig:
             raise ConfigurationError(
                 "layout_table_max_page_fraction must be greater than 0 and at most 1"
             )
-        if self.vertical_text_mode not in {"auto", "on", "off"}:
-            raise ConfigurationError("vertical_text_mode must be auto, on, or off")
+        if self.vertical_text_mode not in {"auto", "on", "off", "columns"}:
+            raise ConfigurationError("vertical_text_mode must be auto, on, off, or columns")
         for dpi in self.retry_dpis():
             if dpi < 100 or dpi > 600:
                 raise ConfigurationError("ocr_retry_dpis entries must be between 100 and 600")
@@ -155,9 +155,9 @@ class ConversionConfig:
             raise ConfigurationError("tesseract_psm must be between 0 and 13")
         if self.disable_ocr and self.force_ocr:
             raise ConfigurationError("disable_ocr and force_ocr cannot both be enabled")
-        if self.ocr_backend not in {"tesseract", "llm-vision", "openai-vision"}:
+        if self.ocr_backend not in {"tesseract", "apple-vision", "llm-vision", "openai-vision"}:
             raise ConfigurationError(
-                "only the tesseract, llm-vision, and openai-vision OCR backends are supported"
+                "only the tesseract, apple-vision, llm-vision, and openai-vision OCR backends are supported"
             )
         if self.ocr_backend in {"llm-vision", "openai-vision"}:
             if not (self.ocr_llm_endpoint or "").strip():
@@ -272,7 +272,15 @@ class ConversionConfig:
                 "image_source": "render",
             },
         }
-        return replace(self, **presets[self.output_profile]).validate()
+        settings = presets[self.output_profile]
+        # PSM 3 auto-detection can read a single narrow column sideways.
+        if (
+            self.vertical_text_mode == "columns"
+            and self.ocr_backend == "tesseract"
+            and self.tesseract_psm == 3
+        ):
+            settings["tesseract_psm"] = 5
+        return replace(self, **settings).validate()
 
     def allowed_llm_hosts(self) -> frozenset[str]:
         return frozenset(

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -10,6 +12,7 @@ import streamlit as st
 
 from ocr2epub import __version__
 from ocr2epub.config import ConversionConfig, TocMode
+from ocr2epub.transcript import transcript
 from ocr2epub.ui_workflow import (
     WorkflowResult,
     create_job_directory,
@@ -20,6 +23,7 @@ from ocr2epub.ui_workflow import (
     save_uploaded_pdf,
     validate_page_expression,
 )
+from ocr2epub.util import stable_json_bytes
 
 st.set_page_config(
     page_title="ocr2epub 本機轉換器",
@@ -27,12 +31,30 @@ st.set_page_config(
     layout="wide",
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parent
+DESKTOP = os.environ.get("OCR2EPUB_DESKTOP") == "1"
+if DESKTOP:
+    st.sidebar.caption("OCR2EPUB  •  離線桌面版")
+    st.sidebar.caption("請先結束本機服務，再關閉分頁。")
+    if st.sidebar.button("結束本機服務", icon=":material/power_settings_new:"):
+        import threading
+
+        st.info("本機服務已關閉，現在可以關閉這個分頁。")
+        threading.Timer(0.5, os._exit, args=(0,)).start()
+        st.stop()
+
+if st.sidebar.toggle("原頁校對與本機語言模型", key="proof_mode"):
+    from proof_app import run_desk
+
+    run_desk()
+    st.stop()
+
+PROJECT_ROOT = Path(os.environ["OCR2EPUB_DATA"]) if DESKTOP else Path(__file__).resolve().parent
 JOBS_ROOT = PROJECT_ROOT / "tmp" / "ui-jobs"
 
 st.session_state.setdefault("last_result", None)
 st.session_state.setdefault("source_mode", "上傳 PDF")
 
+ENGINE_APPLE = "本機 Apple Vision"
 ENGINE_LOCAL = "本機 DeepSeek-OCR"
 ENGINE_CLOUD = "雲端 DeepSeek-OCR"
 ENGINE_TESSERACT = "離線 Tesseract"
@@ -55,6 +77,13 @@ ENGINES: dict[str, dict[str, str]] = {
 }
 
 
+if sys.platform == "darwin" and importlib.util.find_spec("Vision") is not None:
+    ENGINES = {ENGINE_APPLE: {}, **ENGINES}
+if DESKTOP:
+    ENGINES = {k: v for k, v in ENGINES.items() if k in (ENGINE_APPLE, ENGINE_TESSERACT)}
+DEFAULT_ENGINE = next(iter(ENGINES))
+
+
 def _host_of(endpoint: str) -> str:
     """HTTPS host allow-list entry implied by an endpoint the user typed themselves."""
 
@@ -63,7 +92,7 @@ def _host_of(endpoint: str) -> str:
 
 
 def _format_duration(seconds: float) -> str:
-    seconds = max(0, int(round(seconds)))
+    seconds = max(0, round(seconds))
     if seconds >= 3600:
         return f"{seconds // 3600} 小時 {seconds % 3600 // 60} 分"
     if seconds >= 60:
@@ -137,17 +166,20 @@ else:
 engine_name = st.segmented_control(
     "OCR 引擎",
     list(ENGINES),
-    default=ENGINE_LOCAL,
+    default=DEFAULT_ENGINE,
     key="ocr_engine",
-    help=(
+    help="使用內建引擎，書稿留在本機。"
+    if DESKTOP
+    else (
         "本機：DeepSeek-OCR 經 Ollama 執行，免費、內容不離開電腦。"
         "雲端：同款模型但快得多，需要 API key。"
         "Tesseract：完全離線的傳統 OCR，錯字較多。"
     ),
 )
-engine_name = engine_name or ENGINE_LOCAL
+engine_name = engine_name or DEFAULT_ENGINE
 engine = ENGINES[engine_name]
-llm_enabled = engine_name != ENGINE_TESSERACT
+apple_enabled = engine_name == ENGINE_APPLE
+llm_enabled = engine_name in {ENGINE_LOCAL, ENGINE_CLOUD}
 
 with st.form("conversion_settings"):
     main_left, main_right = st.columns(2)
@@ -202,7 +234,9 @@ with st.form("conversion_settings"):
         quality_left, quality_right = st.columns(2)
         with quality_left:
             ocr_dpi = st.select_slider(
-                "OCR 解析度", options=[300, 350, 400, 450, 500], value=300
+                "OCR 解析度",
+                options=[288, 300, 350, 400, 450, 500],
+                value=288 if apple_enabled else 300,
             )
             ocr_mode = st.segmented_control(
                 "文字來源",
@@ -220,23 +254,26 @@ with st.form("conversion_settings"):
                     "mobile": "行動裝置",
                 }.get,
             )
-            toc_mode_label = st.selectbox(
-                "目錄來源", ["自動", "只用 PDF 書籤", "不建立章節目錄"]
-            )
+            toc_mode_label = st.selectbox("目錄來源", ["自動", "只用 PDF 書籤", "不建立章節目錄"])
 
         layout_available = importlib.util.find_spec("paddleocr") is not None
-        layout_enabled = st.checkbox(
+        layout_enabled = not DESKTOP and st.checkbox(
             "版面偵測：抽取表格與插圖（本機 CPU）",
             value=llm_enabled and layout_available,
             disabled=not layout_available,
             help=(
-                "未安裝時可執行 python -m pip install \".[layout]\""
+                '未安裝時可執行 python -m pip install ".[layout]"'
                 if not layout_available
                 else "PicoDet 在本機 CPU 找出表格與示意圖，表格會轉成可搜尋的結構化表格。"
             ),
         )
         running_text = st.checkbox("移除重複頁眉與頁腳", value=True)
 
+        columns = st.checkbox(
+            "直排書逐欄辨識（由右至左）",
+            value=False,
+            help="只適用規則單層直排。每欄單獨辨識，雲端費用會增加。無法確定欄界時保留原圖，請先抽樣。使用 Tesseract 時需安裝對應的直排語言包。",
+        )
         tesseract_psm = 3
         layout_model = "PicoDet-S_layout_3cls"
         layout_threshold = 0.5
@@ -251,11 +288,11 @@ with st.form("conversion_settings"):
 
 ocr_llm_allowed_hosts = _host_of(ocr_llm_endpoint) if llm_enabled else ""
 if llm_enabled and not ocr_llm_allowed_hosts:
-    st.caption(":material/lock: 本機執行，書籍內容不會離開這台電腦。")
+    st.caption(":material/lock: OCR 端點設在本機。若使用轉發服務，請先核對它的目的地。")
 elif llm_enabled:
     st.caption(f":material/cloud_upload: 頁面圖片會上傳至 {ocr_llm_allowed_hosts}。")
 else:
-    st.caption(":material/computer: 離線 Tesseract，不使用任何網路服務。")
+    st.caption(":material/computer: " + engine_name + "，不使用網路服務。")
 
 if sample_submitted or full_submitted:
     status = st.status("準備轉換…", expanded=True)
@@ -284,6 +321,12 @@ if sample_submitted or full_submitted:
             page_count=int(source_info["pages"]),
         )
         language, ocr_languages = _language_settings(language_label)
+        if columns and engine_name == ENGINE_TESSERACT:
+            if language == "en":
+                raise ValueError("直排離線辨識需選擇中文語言。")
+            ocr_languages = "+".join(
+                lang + "_vert" for lang in ocr_languages.split("+") if lang != "eng"
+            )
         toc_mode: TocMode
         if toc_mode_label == "自動":
             toc_mode = "auto"
@@ -299,9 +342,12 @@ if sample_submitted or full_submitted:
             output_profile=output_profile,
             running_text_mode="auto" if running_text else "off",
             toc_mode=toc_mode,
-            ocr_backend="llm-vision" if llm_enabled else "tesseract",
+            ocr_backend="apple-vision"
+            if apple_enabled
+            else ("llm-vision" if llm_enabled else "tesseract"),
             ocr_languages=ocr_languages,
             ocr_dpi=ocr_dpi,
+            vertical_text_mode="columns" if columns else "auto",
             tesseract_psm=tesseract_psm,
             ocr_llm_endpoint=ocr_llm_endpoint.strip() or None,
             ocr_llm_model=ocr_llm_model.strip() or None,
@@ -326,7 +372,7 @@ if sample_submitted or full_submitted:
         if llm_enabled:
             status.write(f"OCR：{ocr_llm_model.strip() or '自動選模型'}，{ocr_dpi} DPI。")
         else:
-            status.write(f"OCR：Tesseract {ocr_languages}，{ocr_dpi} DPI。")
+            status.write(f"OCR：{engine_name} {ocr_languages}，{ocr_dpi} DPI。")
 
         progress_state = {"last_bucket": -1, "started_at": time.monotonic()}
 
@@ -389,6 +435,12 @@ if recent_result is not None and recent_result.final_epub.exists():
     symbol_scan = acceptance.get("symbol_scan", {})
 
     st.subheader("最近一次結果")
+    requests = conversion_summary.get("ocr_llm_requests")
+    if requests:
+        destination = "遠端" if conversion_summary.get("ocr_llm_remote") else "本機"
+        st.caption(f"本次向{destination}視覺 OCR 端點發出 {requests} 次請求，包含重試。")
+    elif requests == 0:
+        st.caption("本次未呼叫大語言模型 OCR 端點。")
     metric_columns = st.columns(4)
     metric_columns[0].metric(
         "處理頁數",
@@ -408,15 +460,28 @@ if recent_result is not None and recent_result.final_epub.exists():
         symbol_scan.get("high_risk_count", "—"),
     )
 
-    if acceptance.get("passed"):
+    scans = conversion_summary.get("scan_review_pages")
+    if scans:
+        st.warning(
+            "以下頁面未取得可靠正文，已保留原圖。請核對 PDF 頁碼 " + "、".join(map(str, scans))
+        )
+    truncated = conversion_summary.get("ocr_truncated_pages")
+    if truncated:
+        st.warning("模型輸出遭截斷，已保留原圖。請核對 PDF 頁碼 " + "、".join(map(str, truncated)))
+    review = conversion_summary.get("vertical_review_pages")
+    if review:
+        st.warning(
+            "直排欄界或文字不確定，已保留原圖。請核對 PDF 頁碼 " + "、".join(map(str, review))
+        )
+    if not acceptance.get("structural_passed"):
+        st.error("EPUB 結構驗收未通過，請查看驗收 JSON。", icon=":material/error:")
+    elif acceptance.get("passed"):
         st.success("結構與文字自動驗收均通過。", icon=":material/check_circle:")
-    elif acceptance.get("structural_passed"):
+    elif symbol_scan.get("high_risk_count"):
         st.warning(
             "EPUB 結構已通過，但偵測到疑似 OCR 符號錯字；未自動全域替換，請查看下方候選。",
             icon=":material/warning:",
         )
-    else:
-        st.error("EPUB 結構驗收未通過，請查看驗收 JSON。", icon=":material/error:")
 
     with st.container(horizontal=True):
         st.download_button(
@@ -441,6 +506,27 @@ if recent_result is not None and recent_result.final_epub.exists():
             mime="application/json",
             icon=":material/download:",
         )
+
+    if st.checkbox("準備翻譯用 Markdown", key=f"md_{recent_result.job_directory.name}"):
+        markdown, manifest = transcript(recent_result.final_epub)
+        missing = [str(page["page"]) for page in manifest["pages"] if page["empty"]]
+        if missing:
+            st.warning("下列頁面沒有可匯出的文字，請對照原書確認 " + "、".join(missing))
+        st.caption("依 EPUB 閱讀順序匯出文字。圖片不包含在內。頁碼與段落位置另存於對照檔。")
+        with st.container(horizontal=True):
+            st.download_button(
+                "下載 Markdown",
+                data=markdown.encode("utf-8"),
+                file_name="book.md",
+                mime="text/markdown",
+                disabled=not markdown.strip(),
+            )
+            st.download_button(
+                "下載頁碼對照檔",
+                data=stable_json_bytes(manifest),
+                file_name="manifest.json",
+                mime="application/json",
+            )
 
     examples = symbol_scan.get("examples", [])
     if examples:

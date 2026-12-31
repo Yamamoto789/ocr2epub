@@ -1,0 +1,17 @@
+:root{color:#183e35;background:#f6f7f1;font:16px/1.6 system-ui,"PingFang TC",sans-serif;--edge:#d8dfd6;--deep:#133e34}
+*{box-sizing:border-box}body,h1,p{margin:0}header,.dark{background:var(--deep);color:white}
+main,.line{width:min(1120px,92%);margin:auto}
+.line,.line strong,.intro,.toolbar,.label,.bottom{display:flex;align-items:center;gap:14px;justify-content:space-between}
+.line{height:68px;color:#d6e6d9;font-size:.8rem}.line strong{font:bold 20px system-ui;letter-spacing:.05em;color:white;gap:10px}.line svg{width:34px}
+.intro{margin:36px 0 24px}h1{font-size:clamp(25px,3vw,36px);letter-spacing:.02em;line-height:1.36}p,footer,#status,small{color:#586e66;font-size:.9rem}p{margin-top:8px}
+button,select,input{border:1px solid var(--edge);border-radius:8px;padding:10px 16px;font:inherit;font-size:.92rem;color:inherit;background:white;cursor:pointer;min-height:44px}
+button{white-space:nowrap;font-weight:600}button:hover:not(:disabled){filter:brightness(.94)}button:disabled{opacity:.48;cursor:default}
+.green{background:#cbf67a;border-color:#b1db63}.green span{margin-left:18px}.dark{border-color:var(--deep)}
+.toolbar{flex-wrap:wrap;justify-content:flex-start;margin:22px 0 16px;font-size:.9rem;gap:10px}select,input{margin-left:6px}#page{width:77px}#sample{margin-left:auto}
+.panes{display:grid;grid-template-columns:1fr 1fr;gap:16px}.panes section{overflow:hidden;border-radius:14px;background:white;border:1px solid var(--edge);min-width:0}
+.label{padding:15px 20px;border-bottom:1px solid var(--edge);font-size:.94rem}.label b{white-space:nowrap}small{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:.8rem}
+#paper,textarea{display:block;width:100%;height:clamp(365px,48vh,630px);padding:24px}
+#paper{display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr);place-items:center;background:#e4eae5;overflow:hidden}canvas{object-fit:contain;max-width:100%;max-height:100%;width:auto;height:auto;filter:drop-shadow(0 3px 5px #16372922)}
+textarea{border:0;background:white;font:17px/1.95 Georgia,"Songti TC",serif;resize:none;outline-offset:-4px;color:#1d322d}
+.bottom{margin:18px 0 32px}footer{padding:20px 0 28px;border-top:1px solid var(--edge);font-size:.8rem}a{margin-left:8px;color:inherit}
+@media(max-width:730px){.line span{font-size:11px}.line strong{font-size:16px}.line{height:58px}.line svg{width:28px}.intro{margin-top:22px;align-items:flex-start;flex-direction:column}.panes{grid-template-columns:1fr}.toolbar label:first-child{width:100%}#sample{margin-left:0}#run{flex:1}#paper{height:320px}textarea{height:260px}.bottom{align-items:stretch;flex-direction:column}.label{padding:12px 16px}select{max-width:70%}}

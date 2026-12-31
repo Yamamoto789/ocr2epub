@@ -1,12 +1,67 @@
 # ocr2epub
 
+[Live Demo](https://yamamoto789.github.io/ocr2epub/) · [macOS arm64](https://github.com/Yamamoto789/ocr2epub/releases/download/v0.4.0/OCR2EPUB-macOS-arm64.zip) · [Windows x64](https://github.com/Yamamoto789/ocr2epub/releases/download/v0.4.0/OCR2EPUB-Windows-x64.zip) · [v0.4.0](https://github.com/Yamamoto789/ocr2epub/releases/tag/v0.4.0)
+
+線上試用版在瀏覽器中處理單頁，檔案上限 30 MB。整本轉換請下載桌面版，完整解壓後開啟 OCR2EPUB。兩版均內建 Tesseract、五種語言資料和中文 BERT。適用 Apple Silicon macOS 15.8 以上或 Windows 10／11 x64。Windows 可能需先安裝 [Microsoft Visual C++ 執行階段](https://aka.ms/vs/17/release/vc_redist.x64.exe)。[操作說明](desktop/README.md) · [授權及原始碼](THIRD_PARTY_NOTICES.md)
+
 [English README → README.md](README.md)
 
 `ocr2epub` 是一個 Python 3.11+ 的轉換工具（命令列 + Streamlit 圖形介面），把 PDF 書籍轉成可重排的 EPUB 3 電子書。內嵌文字或 OCR 文字都會輸出為真正可選取的 XHTML 字元。整頁掃描圖不會被塞進正文頁：只有封面、獨立放置的大幅插圖、以及必要的無文字備援頁會以圖片形式保留。
 
-掃描書推薦使用 **LLM 視覺 OCR** 引擎（`--ocr-backend llm-vision`）：由 DeepSeek-OCR（本地 Ollama / vLLM 或雲端 Novita）、Claude、GPT-4o 或 Gemini 逐頁轉寫，識別率遠高於傳統本機 OCR；CPU 版面偵測找到的表格區域會被抽取成結構化的 Markdown 表格。圖形介面預設就是這個引擎。完全離線的 Tesseract 後端仍然保留，作為內容絕不能離開本機時的備選引擎。
+## macOS 本機辨識
 
-工具同時支援帶有可用內嵌文字的 PDF 和純掃描圖 PDF。內嵌文字會逐頁評分，只有空白、損壞、低品質或缺少座標的頁面才會落到所設定的 OCR 後端。
+安裝專案時，macOS 環境會一併安裝 PyObjC 的 Vision 介面。圖形介面偵測到該套件後預選 **本機 Apple Vision**，解析度為 288 DPI。它使用 macOS 內建的文字辨識，不需要 API 金鑰或 Ollama。命令列預設仍使用 Tesseract。其他引擎可手動選擇，Apple Vision 失敗時不會自動切換到雲端。
+
+在已啟用的虛擬環境中執行下列指令。繁體中文請改用 `--language zh-Hant --ocr-languages chi_tra+eng`。支援的辨識語言依 macOS 版本而異。
+
+```bash
+python -m pip install -e '.[ui]'
+python -m ocr2epub doctor --ocr-backend apple-vision --ocr-languages chi_sim+eng
+python -m ocr2epub convert input.pdf book.epub --ocr-backend apple-vision \
+  --language zh-Hans --ocr-languages chi_sim+eng --ocr-dpi 288 --ocr-cache-dir tmp/ocr-cache
+```
+
+「智能選擇」會檢查整頁掃描圖上的文字位置。只有頁眉、頁尾或側邊文字的內嵌層會改走 OCR。選用 Apple Vision 或 Tesseract 時，若只辨識到邊緣文字，或文字太少且正文區仍有大量未對應的墨跡，會保留原圖。封面、扉頁、插畫或空白隔頁都可能需要核對。QA 的 `embedded_margin_pages` 列出被排除的內嵌頁邊文字層，`scan_review_pages` 列出保留備援掃描圖的頁面。這是保守的版面判斷，複雜圖文混排仍須人工核讀。
+
+## 跨平台本機中文校對
+
+請參閱[安裝、移機與本機模型說明](LOCAL-PROOF.md)。在主介面左側進入「原頁校對與本機語言模型」，或在 proofread 加上 `--model-dir .models/bert-base-chinese`。使用 `--profile portable` 可在沒有 Apple Vision 時以兩輪 Tesseract 辨識。未指定模型時仍可使用普通校對。
+
+## 在 Mac 上對照原頁校對
+
+使用與原始 PDF 逐頁對應的完整 EPUB，先安裝 UI、Apple Vision 依賴和 Tesseract 對應語言包。適用於本工具產生的純段落書籍。表格、段內標記、節選和重新分頁的檔案不適用。
+
+```bash
+python -m ocr2epub proofread input.pdf book.epub review --language zh-Hans
+python -m streamlit run proof_app.py --server.address 127.0.0.1 --browser.gatherUsageStats false
+python -m ocr2epub apply-proof book.epub review new-edition
+```
+
+1. 第一行以 Apple Vision 288、360 DPI 和 Tesseract 300、400 DPI 辨識全書。簡中、繁中、英文分別選 `zh-Hans`、`zh-Hant`、`en`。中斷後可重用快取。報告已完成時請另選資料夾。
+2. 第二行開啟單人本機介面。填入兩個原檔與校對資料夾，依類型、頁碼和文字篩選。放大原圖確認後儲存修改，或保留原文。引擎若一致漏字，可在指定頁面標記其他錯漏。清空替換欄表示刪除，跨段差異只能保留。校對依原始 EPUB 定位，匯出前不會改動原文。
+3. 側欄匯出或執行第三行，產生新 EPUB、Markdown、逐頁清單及 `changes.json`。只採用已確認的更正。匯出前會校驗來源摘要和字元位置，拒絕重疊修改，並逐頁讀回驗證。
+
+所有 OCR 在本機完成。快取、報告和決定含原書文字，請保留於私人資料夾。`proof.json` 的 `missing_readings` 會列出缺讀的文字頁。讀法差異會略過空白和部分標點寬度。單一引擎的兩種解析度可能犯同樣的錯，詞頻只用來安排複核。圖片頁不參與文字比對。
+
+## 掃描書先抽樣
+
+在 macOS 上安裝好專案虛擬環境和 UI 依賴後，可雙擊 `啟動 OCR.command`。若希望離線辨識，選 **Apple Vision** 或 **Tesseract**。掃描書若有錯誤的舊文字層，選 **全新 OCR**。先挑正文、註腳和疑難頁抽樣，再決定是否整本轉換。
+
+- 橫排或混排先用整頁模式。規則的單層直排可在「進階設定」勾選「直排書逐欄辨識（由右至左）」。視覺語言模型會逐欄發出請求，費用與時間可能增加。若模型持續答非所問，會依 `--ocr-retry-dpis` 的設定換解析度重跑該頁，先前已辨識的欄也可能再次計費。選用雲端時，裁出的圖片會送往設定的端點。
+- 使用 Tesseract 辨識直排時需要 `chi_tra_vert` 或 `chi_sim_vert`。可透過系統安裝，或把對應的 traineddata 與 `configs/tsv` 放在專案的 `resource/tessdata_fast/`。自訂 `TESSDATA_PREFIX` 優先，其次依序尋找能提供全部指定語言的 `resource/tessdata_best/`、`resource/tessdata_fast/`，最後使用系統設定。
+- 逐欄模式只處理需要 OCR 的頁面。由欄間空白判斷切點，接受 2 至 32 欄，欄序由右至左。若圖上還有明顯文字未納入分欄、某欄沒有文字、已知的平均信心低於 40，或欄內字數與印刷範圍明顯不符，整頁會保留掃描圖並標記待核對。字數檢查依欄寬和有墨跡的高度估算，可能漏掉少量缺字，也可能誤判特殊字體。雙層、夾注、歪斜、圖表和跨欄標題請核對原圖。這些情況未必都能自動偵測。直排模式保留每欄的文字，未重建跨欄的語意段落。
+- QA 的 `vertical_review_pages` 和 `ocr_truncated_pages` 分別列出直排切分或辨識失敗，以及模型明確回報截斷的頁碼。`ocr_columns` 包含每欄座標、詞數、原始文字雜湊和可用的信心值。本次加強分欄檢查後，先前的逐欄快取會失效，整頁模式不受這次變更影響。從舊版快取格式升級仍須重新辨識，雲端重跑可能重新計費。
+
+```bash
+.venv/bin/ocr2epub convert input.pdf sample.epub --pages 3,8,12 \
+  --language zh-Hant --force-ocr --ocr-languages chi_tra_vert \
+  --vertical-text-mode columns --ocr-cache-dir tmp/ocr-cache
+.venv/bin/ocr2epub transcript sample.epub sample-text
+```
+
+在結果區選「準備翻譯用 Markdown」也可下載文字和對照檔。請先核對無文字頁。`book.md` 按成品 EPUB 的閱讀順序匯出段落、表格標題與逐行文字，省略圖片和原版面。`manifest.json` 記錄原頁碼、從 1 起算的起始文字區塊、區塊數量、無文字頁與雜湊。只有 `book.md` 需要交給 [translate-book](https://github.com/deusyu/translate-book) 匯入，該工具會另外建立翻譯用清單。匯出本身不翻譯、不上傳。雜湊可核對檔案內容，無法證明 OCR 逐字正確。
+
+驗收報告的 `llm_used` 代表這次是否呼叫視覺語言模型 OCR 端點，`offline` 代表沒有向非本機 OCR 端點發出請求。只讀快取不算新呼叫。QA 的 `ocr_llm_requests` 包含重試及表格裁圖請求，不代表供應商計費次數。工具無法判斷本機端點是否另行轉發。
 
 ## 核心保證
 
@@ -116,7 +171,7 @@ python -m streamlit run streamlit_app.py
 瀏覽器打開 `http://127.0.0.1:8501` 後：
 
 1. 上傳 PDF 或填寫本機路徑。
-2. OCR 引擎預設「本機 DeepSeek-OCR」（經 Ollama 執行，免費、不需要 API key、內容不離開電腦）。另兩個選項是「雲端 DeepSeek-OCR」（Novita，快得多，需先設定 `NOVITA_API_KEY` 環境變數）與「離線 Tesseract」。
+2. macOS 安裝 Vision 介面後預選「本機 Apple Vision」。其他環境預選「本機 DeepSeek-OCR」，需要 Ollama。亦可選擇「離線 Tesseract」或「雲端 DeepSeek-OCR」，後者需要設定 `NOVITA_API_KEY`。
 3. 其餘設定通常不用動。要接其他服務（OpenAI、Claude、Gemini、本地 vLLM）時，在「進階設定」裡改 endpoint 與模型即可；書名、作者、解析度、圖片品質、目錄來源、版面偵測也都在那裡。
 4. 先點「執行抽樣測試」（預設只轉第 1–5 頁）確認效果，再點「轉換完整書籍」。轉換過程會顯示進度與預計剩餘時間。
 5. 完成後直接下載 EPUB、QA 報告與驗收報告；疑似 OCR 錯字會列在頁面下方。

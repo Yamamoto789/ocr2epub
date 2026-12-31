@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import difflib
 import hashlib
 import json
 import re
@@ -60,14 +59,31 @@ def refine_epub(
     source_pdf: Path,
     output_epub: Path,
     language: str = "zh-Hant",
+    publication_title: str | None = None,
+    publication_author: str | None = None,
 ) -> RefineReport:
     raw_members, member_info = _read_epub(input_epub)
     title, author, raw_bookmarks = _source_navigation(source_pdf, language=language)
-    bookmarks = normalize_bookmarks(raw_bookmarks, language=language)
-    omitted_contents_pages = _printed_contents_page_numbers(
+    if publication_title:
+        title = normalize_publication_text(publication_title, language=language)
+    if publication_author:
+        author = normalize_publication_text(publication_author, language=language)
+    # The UI can refine a sample containing only a few pages of the PDF.
+    # Bookmarks outside the sample must not count as missing links.
+    included = {int(match[1]) for path in raw_members if (match := _PAGE_PATH_RE.fullmatch(path))}
+    omitted_contents_pages = included & _printed_contents_page_numbers(
         raw_bookmarks,
         language=language,
     )
+    if included == omitted_contents_pages:
+        # A sample made entirely of contents pages must still be readable.
+        omitted_contents_pages.clear()
+    selected = [b for b in raw_bookmarks if b.page_number in included]
+    bookmarks = [
+        b
+        for b in normalize_bookmarks(selected, language=language)
+        if b.page_number not in omitted_contents_pages
+    ]
     all_bookmarks = normalize_bookmarks(
         raw_bookmarks,
         language=language,
@@ -172,6 +188,7 @@ def refine_epub(
         raw_members=raw_members,
         pages=pages,
         bookmarks=bookmarks,
+        title=title,
     )
     residual = _count_residual_footers(
         raw_members=raw_members,
@@ -185,8 +202,8 @@ def refine_epub(
         pages=len(pages),
         footer_paragraphs_removed=removed,
         merged_footer_suffixes_removed=merged,
-        toc_entries=len(bookmarks),
-        printed_contents_entries_omitted=len(raw_bookmarks) - len(bookmarks),
+        toc_entries=navigation["entries"],
+        printed_contents_entries_omitted=len(selected) - len(bookmarks),
         printed_contents_pages_omitted=len(omitted_contents_pages),
         toc_links_to_content_anchors=navigation["content_links"],
         unresolved_toc_links=navigation["unresolved"],
@@ -271,14 +288,6 @@ def _text_key(text: str) -> str:
     return "".join(character for character in normalized if character.isalnum())
 
 
-def _similarity(left: str, right: str) -> float:
-    left_key = _text_key(left)
-    right_key = _text_key(right)
-    if not left_key or not right_key:
-        return 0.0
-    return difflib.SequenceMatcher(None, left_key, right_key).ratio()
-
-
 def _active_title(page_number: int, bookmarks: list[Bookmark]) -> str:
     active = [
         bookmark
@@ -303,24 +312,27 @@ def _should_remove_footer(
     normalized = unicodedata.normalize("NFKC", text)
     if _STANDALONE_PAGE_RE.fullmatch(normalized):
         return True
-    identity_score = max((_similarity(text, item) for item in identities if item), default=0.0)
-    if identity_score >= 0.42:
-        return True
+    # XHTML has no geometry. A number in a sentence or a year in a
+    # signature is not evidence of a footer. Require a known running
+    # title with a page number when there is no positional evidence.
     active_title = _active_title(page_number, bookmarks)
-    if active_title and _similarity(text, active_title) >= 0.30:
-        return True
-    if len(text) <= 55 and re.search(r"\d", text):
-        return bool(re.search(r"[.·•\-\u2013\u2014|丨A-Za-z\u3400-\u9fff]", text))
-    key = _text_key(text)
-    return len(key) <= 3 and not any("\u3400" <= character <= "\u9fff" for character in key)
+    return _is_identity_footer(normalized, identities=(*identities, active_title))
 
 
 def _is_identity_footer(text: str, *, identities: tuple[str, ...]) -> bool:
-    return bool(
-        text
-        and len(text) <= 140
-        and max((_similarity(text, item) for item in identities if item), default=0.0) >= 0.42
-    )
+    key = _text_key(text)
+    for name in identities:
+        label = _text_key(name)
+        if (
+            label
+            and not label.isdigit()
+            and (
+                (key.startswith(label) and key[len(label) :].isdecimal())
+                or (key.endswith(label) and key[: -len(label)].isdecimal())
+            )
+        ):
+            return True
+    return False
 
 
 def _xml_bytes(root: ET.Element) -> bytes:
@@ -384,6 +396,7 @@ def _verify_navigation(
     raw_members: dict[str, bytes],
     pages: list[EpubPageEntry],
     bookmarks: list[Bookmark],
+    title: str,
 ) -> dict[str, int]:
     root = ET.fromstring(raw_members["OEBPS/nav.xhtml"])
     toc = next(
@@ -393,25 +406,31 @@ def _verify_navigation(
     )
     links = toc.findall(f".//{{{_XHTML_NS}}}a")
     page_by_path = {page.xhtml_path: page for page in pages}
-    unresolved = 0
+    # With no selected bookmarks the writer emits one title link to the first
+    # section. A bookmark on a scan-only page also legitimately targets a section.
+    expected = bookmarks or [
+        Bookmark(level=1, title=title, page_number=pages[0].source_page_number)
+    ]
+    unresolved = max(0, len(expected) - len(links))
+    label_mismatches = unresolved
     content_links = 0
-    label_mismatches = abs(len(links) - len(bookmarks))
     for index, link in enumerate(links):
-        href = link.get("href") or ""
-        path, separator, fragment = href.partition("#")
-        if separator and fragment.startswith("content-"):
-            content_links += 1
+        path, _, fragment = (link.get("href") or "").partition("#")
         page = page_by_path.get(path)
-        if page is None or fragment not in {
-            paragraph.paragraph_id for paragraph in page.paragraphs
-        }:
-            unresolved += 1
-        label = _element_text(link)
-        if index >= len(bookmarks) or label != bookmarks[index].title:
+        target = expected[index] if index < len(expected) else None
+        if target is None or _element_text(link) != target.title:
             label_mismatches += 1
-    if len(links) != len(bookmarks):
-        unresolved += abs(len(links) - len(bookmarks))
+        if page is None or target is None or page.source_page_number != target.page_number:
+            unresolved += 1
+        elif not bookmarks or not page.paragraphs:
+            if fragment != page.page_id:
+                unresolved += 1
+        elif any(fragment == paragraph.paragraph_id for paragraph in page.paragraphs):
+            content_links += 1
+        else:
+            unresolved += 1
     return {
+        "entries": len(links),
         "content_links": content_links,
         "unresolved": unresolved,
         "non_traditional": label_mismatches,

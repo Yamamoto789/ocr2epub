@@ -54,7 +54,17 @@ def create_ocr_backend(
     llm_confidence: float | None = None,
     llm_max_image_edge: int = 1568,
 ) -> OCRBackend:
+    if name == "apple-vision":
+        from .apple_vision import AppleVisionBackend
+
+        return AppleVisionBackend(languages=languages)
     if name == "tesseract":
+        import os
+
+        if os.environ.get("OCR2EPUB_DESKTOP") == "1":
+            from .bundled import BundledTesseract
+
+            return BundledTesseract(languages=languages, psm=psm, timeout_seconds=timeout_seconds)
         from .tesseract import TesseractBackend
 
         return TesseractBackend(

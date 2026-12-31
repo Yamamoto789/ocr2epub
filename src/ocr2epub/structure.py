@@ -96,6 +96,10 @@ def remove_running_text(
     line_signatures: list[list[tuple[_Line, str]]] = []
     for page_index, page in enumerate(pages):
         candidates: list[tuple[_Line, str]] = []
+        if page.text.vertical_order:
+            # A short column is not a horizontal running header or footer.
+            line_signatures.append([])
+            continue
         for line in _lines(page.text.words):
             zone = _margin_zone(
                 line,
@@ -128,7 +132,7 @@ def remove_running_text(
     page_removed_signatures: list[tuple[str, ...]] = []
     for page, candidates in zip(pages, line_signatures, strict=True):
         # Identify removed words by (block, line, order): ``order`` alone is only
-        # unique page-wide for Tesseract TSV words, while synthesized LLM word
+        # unique within one line for Tesseract TSV words. Synthesized LLM word
         # boxes restart ``order`` on every line — filtering by bare order would
         # wipe same-ordered words from every other line of the page.
         removed_keys: set[tuple[int, int, int]] = set()
@@ -147,15 +151,13 @@ def remove_running_text(
             for word in page.text.words
             if (word.block, word.line, word.order) not in removed_keys
         )
-        text = _text_from_words(words)
-        filtered_pages.append(
-            PageText(
-                text=text,
-                words=words,
-                source=page.text.source,
-                mean_confidence=page.text.mean_confidence,
-            )
-        )
+        # A text-only page may contain just a running heading. Never turn
+        # an otherwise usable page into an invalid empty text source.
+        if not words and page.text.words:
+            words = page.text.words
+            matched = []
+        text = page.text.text if page.text.vertical_order else _text_from_words(words)
+        filtered_pages.append(replace(page.text, text=text, words=words))
         removed_counts.append(len(page.text.words) - len(words))
         page_removed_signatures.append(tuple(sorted(set(matched))))
     return RunningTextResult(

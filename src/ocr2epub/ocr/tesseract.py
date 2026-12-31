@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 from statistics import fmean
 from typing import Any
@@ -24,7 +25,7 @@ class TesseractBackend(OCRBackend):
         self.psm = psm
         self.timeout_seconds = timeout_seconds
         self.binary = _find_tesseract()
-        self.tessdata_directory = _find_project_tessdata()
+        self.tessdata_directory = _find_project_tessdata(languages)
         self._version: str | None = None
         self._language_cache: set[str] | None = None
         self._last_diagnostics: dict[str, Any] = {}
@@ -140,6 +141,8 @@ class TesseractBackend(OCRBackend):
             "sparse_text_retry_used": len(attempts) > 1,
             "sparse_text_retry_recovered_words": not primary.words and bool(selected.words),
         }
+        if self.psm == 5 or any(lang.endswith("_vert") for lang in self.languages.split("+")):
+            return replace(selected, vertical_order=True)
         return selected
 
     def last_diagnostics(self) -> dict[str, Any]:
@@ -224,11 +227,16 @@ def _find_tesseract() -> str | None:
     return None
 
 
-def _find_project_tessdata() -> Path | None:
-    candidate = Path(__file__).resolve().parents[3] / "resource" / "tessdata_best"
-    required = ("chi_tra.traineddata", "chi_sim.traineddata", "eng.traineddata")
-    if candidate.is_dir() and all((candidate / name).is_file() for name in required):
-        return candidate
+def _find_project_tessdata(languages: str) -> Path | None:
+    if os.environ.get("TESSDATA_PREFIX"):
+        return None
+    resource = Path(__file__).resolve().parents[3] / "resource"
+    requested = languages.split("+")
+    if not all(lang.replace("_", "").isalnum() for lang in requested):
+        return None
+    for candidate in (resource / "tessdata_best", resource / "tessdata_fast"):
+        if all((candidate / f"{lang}.traineddata").is_file() for lang in requested):
+            return candidate
     return None
 
 

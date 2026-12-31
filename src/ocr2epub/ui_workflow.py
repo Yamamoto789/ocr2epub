@@ -181,6 +181,8 @@ def run_conversion_workflow(
         source_pdf=input_pdf,
         output_epub=final_epub,
         language=safe_config.language,
+        publication_title=safe_config.title,
+        publication_author=safe_config.author,
     )
     refine_report.write_bytes(stable_json_bytes(asdict(refined)))
 
@@ -192,12 +194,20 @@ def run_conversion_workflow(
         and refined.unresolved_toc_links == 0
         and refined.residual_running_footers == 0
     )
-    text_review_passed = symbol_scan["high_risk_count"] == 0
+    summary = conversion.qa_report["summary"]
+    text_review_passed = (
+        not summary["scan_review_pages"]
+        and not summary["vertical_review_pages"]
+        and not summary["ocr_truncated_pages"]
+        and symbol_scan["high_risk_count"] == 0
+    )
     acceptance: dict[str, Any] = {
         "schema_version": "1.0",
         "generated_at": datetime.now(UTC).isoformat(),
-        "offline": True,
-        "llm_used": False,
+        # UI disables optional text review. Count OCR requests for this run,
+        # including table crops and retries, excluding pure cache hits.
+        "offline": not summary["ocr_llm_remote"],
+        "llm_used": summary["ocr_llm_requests"] > 0,
         "passed": structural_passed and text_review_passed,
         "structural_passed": structural_passed,
         "text_review_passed": text_review_passed,

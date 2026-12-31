@@ -27,3 +27,7 @@ class EPUBContractError(Ocr2EpubError):
 
 class LLMReviewError(Ocr2EpubError):
     """Optional LLM review failed schema, transport, or policy validation."""
+
+
+class OCRTruncatedError(OCRExecutionError):
+    """The provider reported that the transcription hit an output limit."""

@@ -15,6 +15,7 @@ from .converter import convert_pdf
 from .errors import Ocr2EpubError
 from .inspector import inspect_pdf
 from .ocr import create_ocr_backend
+from .transcript import export_transcript
 from .util import atomic_write_bytes, stable_json_bytes
 
 
@@ -58,18 +59,21 @@ def _add_conversion_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--ocr-backend",
-        choices=("tesseract", "llm-vision", "openai-vision"),
-        help="Local Tesseract OCR or LLM vision OCR (llm-vision auto-selects provider; "
+        choices=("tesseract", "apple-vision", "llm-vision", "openai-vision"),
+        help="Local Tesseract, macOS Apple Vision or LLM vision OCR (llm-vision auto-selects provider; "
         "openai-vision forces the OpenAI-compatible transport)",
     )
-    parser.add_argument("--ocr-languages", help="Tesseract language expression, e.g. chi_tra+eng")
+    parser.add_argument(
+        "--ocr-languages",
+        help="OCR languages, e.g. chi_tra+eng (Apple Vision also accepts zh-Hant+en-US)",
+    )
     parser.add_argument("--ocr-dpi", type=int)
     parser.add_argument(
         "--vertical-text-mode",
-        choices=("auto", "on", "off"),
+        choices=("auto", "on", "off", "columns"),
         help=(
             "Vertical (竖排) typesetting: auto reports it in the QA summary (default), "
-            "on also switches to the right-to-left column prompt, off skips the probe"
+            "on switches prompts, off skips the probe, columns OCRs each vertical column separately (more calls)"
         ),
     )
     parser.add_argument(
@@ -236,6 +240,40 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("--quality-threshold", type=float, default=0.72)
     inspect.add_argument("--sample-characters", type=int, default=120)
 
+    transcript = subparsers.add_parser(
+        "transcript", help="Export reflowable EPUB text to Markdown and a page manifest"
+    )
+    transcript.add_argument("epub", type=Path)
+    transcript.add_argument("directory", type=Path, help="New output directory")
+    local = subparsers.add_parser("check-local-model", help="Test local Chinese BERT and Tesseract")
+    local.add_argument("directory", type=Path)
+    proof = subparsers.add_parser(
+        "proofread", help="Compare local OCR readings with a complete EPUB"
+    )
+    proof.add_argument("pdf", type=Path)
+    proof.add_argument("epub", type=Path)
+    proof.add_argument("directory", type=Path)
+    proof.add_argument("--language", choices=["zh-Hans", "zh-Hant", "en"], default="zh-Hans")
+    proof.add_argument("--cache-dir", type=Path)
+    proof.add_argument(
+        "--profile",
+        choices=["auto", "portable", "mac"],
+        default="auto",
+        help="portable uses Tesseract only; mac adds Apple Vision",
+    )
+    proof.add_argument(
+        "--model-dir", type=Path, help="Enable offline Chinese BERT with local weights"
+    )
+    carry = subparsers.add_parser(
+        "carry-proof", help="Reuse previous decisions for identical inputs"
+    )
+    carry.add_argument("epub", type=Path)
+    carry.add_argument("previous", type=Path)
+    carry.add_argument("directory", type=Path)
+    apply = subparsers.add_parser("apply-proof", help="Export reviewed EPUB into a new directory")
+    apply.add_argument("epub", type=Path)
+    apply.add_argument("directory", type=Path)
+    apply.add_argument("output", type=Path)
     check = subparsers.add_parser("check", help="Run internal EPUB ZIP/package/text contracts")
     check.add_argument("epub", type=Path)
     check.add_argument("--output", type=Path, help="Write JSON to a file instead of stdout")
@@ -244,7 +282,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument(
         "--ocr-backend",
         default="tesseract",
-        choices=("tesseract", "llm-vision", "openai-vision"),
+        choices=("tesseract", "apple-vision", "llm-vision", "openai-vision"),
     )
     doctor.add_argument("--ocr-languages", default="eng")
     doctor.add_argument("--tesseract-psm", type=int, default=3)
@@ -411,6 +449,54 @@ def _run(namespace: argparse.Namespace) -> int:
             sample_characters=namespace.sample_characters,
         )
         _emit(payload, namespace.output)
+        return 0
+    if namespace.command == "transcript":
+        _emit(export_transcript(namespace.epub, namespace.directory), None)
+        return 0
+    if namespace.command == "check-local-model":
+        from .local_lm import ChineseBert
+
+        bert = ChineseBert(namespace.directory)
+        if len(bert.predict("本机校对")) != 4:
+            raise ValueError("BERT mask check failed")
+        engines = {
+            lang: create_ocr_backend("tesseract", languages=lang, psm=3).check()
+            for lang in ("chi_sim", "chi_tra", "eng")
+        }
+        _emit({"bert_cpu": "ok", "tesseract": engines}, None)
+        return 0
+    if namespace.command == "proofread":
+        from .proof import proofread
+
+        def progress(name: str, page: int, total: int) -> None:
+            if page % 25 == 0 or page == total:
+                print(f"{name} {page}/{total}", file=sys.stderr, flush=True)
+
+        _emit(
+            proofread(
+                namespace.pdf,
+                namespace.epub,
+                namespace.directory,
+                language=namespace.language,
+                cache_dir=namespace.cache_dir,
+                profile=namespace.profile,
+                model_dir=namespace.model_dir,
+                progress=progress,
+            ),
+            None,
+        )
+        return 0
+    if namespace.command == "carry-proof":
+        from .proof_apply import carry_review
+
+        _emit(
+            {"carried": carry_review(namespace.epub, namespace.previous, namespace.directory)}, None
+        )
+        return 0
+    if namespace.command == "apply-proof":
+        from .proof_apply import apply_review
+
+        _emit(apply_review(namespace.epub, namespace.directory, namespace.output), None)
         return 0
     if namespace.command == "check":
         payload = check_epub(namespace.epub.expanduser().resolve())

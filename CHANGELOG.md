@@ -4,7 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] — LLM-based OCR + layout detection
+## [0.4.0] — 2027-01-01
+
+- Desktop packages for Apple Silicon and Windows x64 with embedded Python, Tesseract, Chinese OCR data and local BERT proofreading.
+- Apple Vision OCR, original-page review, resumable proofreading, correction export and vertical column handling.
+- Browser-only single-page demo with editable text and EPUB export.
+
+### LLM-based OCR and layout detection in the source distribution
 
 A hybrid OCR pipeline that combines a lightweight CPU layout detector (PicoDet) with
 LLM vision OCR (DeepSeek-OCR-2 / Claude / GPT-4o / Gemini), replacing the

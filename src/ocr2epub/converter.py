@@ -20,12 +20,14 @@ from .checks import assert_epub_contract
 from .config import ConversionConfig
 from .debug import DebugRecorder
 from .epub import EpubBuilder, EpubTableEntry
-from .errors import ConfigurationError, LLMReviewError, Ocr2EpubError
+from .errors import ConfigurationError, LLMReviewError, Ocr2EpubError, OCRTruncatedError
 from .layout import LayoutDetector, LayoutRegion, create_layout_detector
 from .layout.labels import RUNNING_LABELS
 from .llm import review_flagged_pages
 from .models import PageImageAsset, PageReport, PageText, QAReport, QualityAssessment, WordBox
 from .ocr import OCRBackend, create_ocr_backend
+from .ocr.apple_vision import page_from_lines
+from .ocr.columns import recognize_columns
 from .ocr.llm_vision import TABLE_PROMPT, LLMVisionOCRBackend
 from .ocr.reading_order import VERTICAL_TRANSCRIPTION_PROMPT, detect_vertical_layout
 from .ocr_cache import OCRResultCache, cache_fingerprint
@@ -80,6 +82,106 @@ class _PendingPage:
     tables: tuple[EpubTableEntry, ...] = ()
 
 
+def _marginal(word: WordBox, width: float, height: float, config: ConversionConfig) -> bool:
+    center = (word.y0 + word.y1) / (2 * height)
+    return (
+        center <= config.header_margin_ratio
+        or center >= 1 - config.footer_margin_ratio
+        or word.x1 <= width * 0.095
+        or word.x0 >= width * 0.905
+    )
+
+
+def _only_margins(text: PageText, width: float, height: float, config: ConversionConfig) -> bool:
+    return (
+        bool(text.words)
+        and not text.vertical_order
+        and all(_marginal(word, width, height, config) for word in text.words)
+    )
+
+
+def _clean_scan_margins(
+    text: PageText, overlay: PageText, width: float, height: float, config: ConversionConfig
+) -> PageText:
+    """Discard OCR echoes of a marginal overlay and isolated side folios on scans."""
+    if text.vertical_order or config.running_text_mode != "auto":
+        return text
+
+    def artifact(word: WordBox) -> bool:
+        if not _marginal(word, width, height, config):
+            return False
+        # Check both overlap and vertical alignment. OCR may split or join
+        # the individual tokens of an embedded footer or watermark.
+        if any(
+            min(word.x1, mark.x1) > max(word.x0, mark.x0)
+            and min(word.y1, mark.y1) - max(word.y0, mark.y0) > 0.5 * word.height
+            for mark in overlay.words
+        ):
+            return True
+        # Vision returns whole lines. Do not use this rule on individual
+        # Tesseract tokens or a letter at the end of a line could disappear.
+        if config.ocr_backend != "apple-vision" or not (
+            word.x1 <= width * 0.095 or word.x0 >= width * 0.905
+        ):
+            return False
+        label = word.text.strip()
+        if (
+            len(label) <= 4
+            and any(c.isdigit() for c in label)
+            and all(c.isdigit() or c in "IlO[]\uff3b\uff3d" for c in label)
+        ):
+            return True
+        # A stacked side title can have one character per observation.
+        return len(label) == 1 and any(
+            other is not word
+            and len(other.text.strip()) == 1
+            and abs(other.x0 - word.x0) < 0.03 * width
+            and abs(other.y0 - word.y0) < 0.05 * height
+            for other in text.words
+        )
+
+    kept = tuple(w for w in text.words if not artifact(w))
+    if len(kept) == len(text.words):
+        return text
+    if config.ocr_backend == "apple-vision":
+        return page_from_lines(list(kept), width)
+    scores = [w.confidence for w in kept if w.confidence is not None]
+    return replace(
+        text,
+        words=kept,
+        text=_words_to_text(kept),
+        mean_confidence=fmean(scores) if scores else None,
+    )
+
+
+def _check_scan_coverage(
+    source: PDFSource,
+    page_number: int,
+    text: PageText,
+    config: ConversionConfig,
+    *,
+    overlay: PageText | None,
+) -> tuple[PageText, str | None]:
+    """Check raw results on both cold and cached reads, using measured boxes only."""
+    if (
+        not text.words
+        or text.vertical_order
+        or config.ocr_backend not in {"tesseract", "apple-vision"}
+    ):
+        return text, None
+    if overlay is None and not source.inspect_page(page_number)["full_page_image_count"]:
+        return text, None
+    width, height = source.geometry(page_number)
+    if _only_margins(text, width, height, config):
+        return PageText("", (), "ocr"), "ocr_margin_only"
+    cleaned = _clean_scan_margins(text, overlay or PageText("", (), "none"), width, height, config)
+    # Sparse OCR on a drawing can contain a few plausible symbols even
+    # inside the body. Avoid a second render on ordinary prose pages.
+    if len(cleaned.text.strip()) < 120 and source.has_unread_body(page_number, cleaned.words):
+        return PageText("", (), "ocr"), "ocr_unexplained_image"
+    return cleaned, None
+
+
 def _remove_running_region_words(
     selected_text: PageText,
     *,
@@ -96,25 +198,24 @@ def _remove_running_region_words(
     running = [r for r in regions if r.label in RUNNING_LABELS and r.area > 0]
     if not running or not selected_text.words:
         return selected_text, 0
-    removed_orders: set[int] = set()
-    for word in selected_text.words:
-        if not word.text.strip():
-            continue
-        center_x = (word.x0 + word.x1) / 2.0
-        center_y = (word.y0 + word.y1) / 2.0
-        for region in running:
-            if region.x0 <= center_x <= region.x1 and region.y0 <= center_y <= region.y1:
-                removed_orders.add(word.order)
-                break
-    if not removed_orders:
+
+    # Both TSV word numbers and synthetic word orders restart on each line.
+    # Test each box directly so a header never erases body words of the same rank.
+    def in_margin(word: WordBox) -> bool:
+        x = (word.x0 + word.x1) / 2
+        y = (word.y0 + word.y1) / 2
+        return bool(word.text.strip()) and any(
+            region.x0 <= x <= region.x1 and region.y0 <= y <= region.y1 for region in running
+        )
+
+    kept = tuple(word for word in selected_text.words if not in_margin(word))
+    if len(kept) == len(selected_text.words):
         return selected_text, 0
-    kept = tuple(w for w in selected_text.words if w.order not in removed_orders)
     return (
-        PageText(
+        replace(
+            selected_text,
             text=_words_to_text(kept),
             words=kept,
-            source=selected_text.source,
-            mean_confidence=selected_text.mean_confidence,
         ),
         len(selected_text.words) - len(kept),
     )
@@ -139,7 +240,7 @@ def _words_to_text(words: tuple[WordBox, ...]) -> str:
 
 def _probe_book_orientation(
     source: PDFSource,
-    selected_pages: list[int],
+    selected_pages: tuple[int, ...],
     workspace: Path,
     *,
     samples: int = 3,
@@ -439,12 +540,28 @@ def convert_pdf(
                         minimum_characters=config.minimum_text_characters,
                         threshold=config.quality_threshold,
                     )
+                    # A scan may have a perfectly legible PDF layer consisting
+                    # entirely of a site URL. Never use it as a body or fallback.
+                    margin_layer = _only_margins(embedded, width, height, config) and bool(
+                        source.inspect_page(page_number)["full_page_image_count"]
+                    )
+                    usable_embedded = embedded
+                    if margin_layer:
+                        usable_embedded = PageText("", (), "none")
+                        embedded_quality = replace(
+                            embedded_quality,
+                            acceptable=False,
+                            severe=True,
+                            score=0.0,
+                            anomalies=(*embedded_quality.anomalies, "embedded_margin_only"),
+                        )
                     attempted_ocr = False
                     fallback_reason: str | None = None
                     blank = None
                     ocr_text: PageText | None = None
                     ocr_quality: QualityAssessment | None = None
                     ocr_diagnostics: dict[str, Any] = {}
+                    scan_failure = None
                     needs_ocr = config.force_ocr or not embedded_quality.acceptable
                     if needs_ocr:
                         blank = source.blank_metrics(
@@ -464,7 +581,8 @@ def convert_pdf(
                             )
                             if cached_text is not None:
                                 ocr_text = cached_text
-                                ocr_diagnostics = {"ocr_cache": "hit"}
+                                assert ocr_cache is not None
+                                ocr_diagnostics = ocr_cache.last_diagnostics.copy()
                             else:
                                 if backend is None:
                                     backend = create_ocr_backend(
@@ -492,23 +610,48 @@ def convert_pdf(
                                 for attempt, dpi in enumerate(
                                     (config.ocr_dpi, *config.retry_dpis()), start=1
                                 ):
-                                    source.render_ocr_image(page_number, ocr_image, dpi=dpi)
+                                    source.render_ocr_image(
+                                        page_number,
+                                        ocr_image,
+                                        dpi=dpi,
+                                        grayscale=config.ocr_backend == "apple-vision",
+                                    )
                                     try:
-                                        ocr_text = backend.recognize(
-                                            ocr_image,
-                                            page_width=width,
-                                            page_height=height,
-                                        )
-                                        ocr_diagnostics = backend.last_diagnostics()
+                                        if config.vertical_text_mode == "columns":
+                                            ocr_text, ocr_diagnostics = recognize_columns(
+                                                backend,
+                                                ocr_image,
+                                                page_width=width,
+                                                page_height=height,
+                                            )
+                                        else:
+                                            ocr_text = backend.recognize(
+                                                ocr_image, page_width=width, page_height=height
+                                            )
+                                            ocr_diagnostics = backend.last_diagnostics()
+                                    except OCRTruncatedError:
+                                        # Rendering at higher DPI cannot lift a provider token cap.
+                                        ocr_text = PageText(text="", words=(), source="ocr")
+                                        ocr_diagnostics = {"truncated": True}
                                     finally:
                                         ocr_image.unlink(missing_ok=True)
+                                    if attempt > 1:
+                                        ocr_diagnostics["ocr_dpi_attempts"] = attempt
+                                        ocr_diagnostics["ocr_dpi_used"] = dpi
                                     if ocr_diagnostics.get("chat_hallucination") != "unrecovered":
                                         break
-                                if attempt > 1:
-                                    ocr_diagnostics["ocr_dpi_attempts"] = attempt
-                                    ocr_diagnostics["ocr_dpi_used"] = dpi
-                                if ocr_cache is not None:
-                                    ocr_cache.put(page_number, ocr_text)
+                                assert ocr_text is not None
+                                if ocr_cache is not None and ocr_text.words:
+                                    ocr_cache.put(
+                                        page_number, ocr_text, diagnostics=ocr_diagnostics
+                                    )
+                            ocr_text, scan_failure = _check_scan_coverage(
+                                source,
+                                page_number,
+                                ocr_text,
+                                config,
+                                overlay=embedded if margin_layer else None,
+                            )
                             ocr_quality = assess_text(
                                 ocr_text,
                                 page_width=width,
@@ -517,7 +660,7 @@ def convert_pdf(
                                 threshold=config.quality_threshold,
                             )
 
-                    if blank is not None and blank.visually_blank and not embedded.words:
+                    if blank is not None and blank.visually_blank and not usable_embedded.words:
                         selected_text = PageText(text="", words=(), source="none")
                         empty_quality = assess_text(
                             selected_text,
@@ -535,9 +678,18 @@ def convert_pdf(
                             anomalies=(),
                             metrics=blank_metrics,
                         )
+                    elif ocr_diagnostics.get("truncated") and ocr_quality is not None:
+                        selected_text = PageText(text="", words=(), source="none")
+                        selected_quality = ocr_quality
+                        fallback_reason = "ocr_output_truncated"
+                    elif "column_failure" in ocr_diagnostics and ocr_quality is not None:
+                        # Never substitute an unverified embedded layer on a failed split.
+                        selected_text = PageText(text="", words=(), source="none")
+                        selected_quality = ocr_quality
+                        fallback_reason = "vertical_" + ocr_diagnostics["column_failure"]
                     else:
                         selected_text, selected_quality, choice_reason = choose_text(
-                            embedded,
+                            usable_embedded,
                             embedded_quality,
                             ocr_text,
                             ocr_quality,
@@ -547,6 +699,8 @@ def convert_pdf(
                         if choice_reason is not None:
                             fallback_reason = choice_reason
 
+                    if scan_failure and selected_text.source == "none":
+                        fallback_reason = scan_failure
                     # Sampled before normalization: converting the page first would make
                     # every book look Traditional and the verdict meaningless.
                     if script_evidence_characters < _SCRIPT_EVIDENCE_CHARACTERS:
@@ -579,7 +733,7 @@ def convert_pdf(
                     # Precise running-text removal: when a 23-class layout model labels
                     # header/footer regions, drop those words exactly (independent of the
                     # heuristic repetition pass that runs later).
-                    if layout_regions:
+                    if layout_regions and not selected_text.vertical_order:
                         selected_text, removed_running = _remove_running_region_words(
                             selected_text, regions=layout_regions
                         )
@@ -591,6 +745,17 @@ def convert_pdf(
                                     "layout_running_words_removed": removed_running,
                                 },
                             )
+
+                    if (
+                        selected_text.source != "none"
+                        and not selected_text.words
+                        and not selected_text.text.strip()
+                    ):
+                        selected_text = PageText("", (), "none")
+                        selected_quality = replace(
+                            selected_quality, acceptable=False, severe=True, score=0.0
+                        )
+                        fallback_reason = "layout_removed_all_text"
 
                     # Hybrid routing: send table regions to the LLM OCR backend (when
                     # configured) and parse the Markdown reply into structured XHTML
@@ -629,23 +794,32 @@ def convert_pdf(
                         debug.record_rendered(page_number, image)
                     primary_image = images[0] if images else None
                     anomalies = list(selected_quality.anomalies)
+                    if scan_failure:
+                        anomalies.append(scan_failure)
+                    if any(image.role == "fallback" for image in images):
+                        anomalies.append("scan_retained_for_review")
                     if blank is not None and blank.visually_blank:
                         anomalies.append("visual_blank")
                     if fallback_reason == "ocr_disabled":
                         anomalies.append("ocr_disabled_for_unacceptable_text")
-                    if attempted_ocr and ocr_text is not None and not ocr_text.words:
+                    if (
+                        attempted_ocr
+                        and ocr_text is not None
+                        and not ocr_text.words
+                        and not scan_failure
+                    ):
                         anomalies.append("ocr_returned_no_words")
+                    if ocr_diagnostics.get("truncated"):
+                        anomalies.append("ocr_output_truncated")
+                    if "column_failure" in ocr_diagnostics:
+                        anomalies.append(f"vertical_{ocr_diagnostics['column_failure']}")
                     hallucination = ocr_diagnostics.get("chat_hallucination")
                     if hallucination:
                         anomalies.append(f"llm_chat_hallucination_{hallucination}")
                     if ocr_diagnostics.get("ocr_dpi_attempts"):
-                        anomalies.append(
-                            f"ocr_rerendered_at_{ocr_diagnostics['ocr_dpi_used']}dpi"
-                        )
+                        anomalies.append(f"ocr_rerendered_at_{ocr_diagnostics['ocr_dpi_used']}dpi")
                     if simplified_converted:
-                        anomalies.append(
-                            f"simplified_characters_normalized_{simplified_converted}"
-                        )
+                        anomalies.append(f"simplified_characters_normalized_{simplified_converted}")
                     report = PageReport(
                         page_number=page_number,
                         width_points=round(width, 4),
@@ -709,6 +883,7 @@ def convert_pdf(
                         ocr_sparse_text_retry_recovered_words=bool(
                             ocr_diagnostics.get("sparse_text_retry_recovered_words", False)
                         ),
+                        ocr_columns=ocr_diagnostics.get("segments", []),
                         layout_regions=[
                             {
                                 "label": r.label,
@@ -918,6 +1093,12 @@ def convert_pdf(
                     structure=structure_summary,
                     debug_summary=debug.summary(),
                 )
+                if isinstance(backend, LLMVisionOCRBackend):
+                    qa.summary.update(backend.request_summary())
+                else:
+                    qa.summary.update(ocr_llm_requests=0, ocr_llm_remote=False)
+                if ocr_cache is not None:
+                    qa.summary["ocr_cache"] = ocr_cache.stats()
                 qa_payload = qa.to_dict()
                 staged_qa.write_bytes(stable_json_bytes(qa_payload))
 
@@ -1014,7 +1195,19 @@ def _build_qa_report(
             layout_info.get("version", layout_info.get("backend", "unknown"))
         )
     summary: dict[str, Any] = {
+        "scan_review_pages": [
+            r.page_number for r in reports if "fallback" in r.retained_image_roles
+        ],
+        "embedded_margin_pages": [
+            r.page_number for r in reports if "embedded_margin_only" in r.embedded_anomalies
+        ],
         "vertical_layout_detected": vertical_layout,
+        "ocr_truncated_pages": [
+            r.page_number for r in reports if "ocr_output_truncated" in r.anomalies
+        ],
+        "vertical_review_pages": [
+            r.page_number for r in reports if any(a.startswith("vertical_") for a in r.anomalies)
+        ],
         "body_script": body_script,
         "body_script_matches_language": (
             None
@@ -1094,6 +1287,8 @@ def _publication_identifier(
         "ocr_languages": config.ocr_languages,
         "ocr_dpi": config.ocr_dpi,
         "tesseract_psm": config.tesseract_psm,
+        "vertical_text_mode": config.vertical_text_mode,
+        "retry_dpis": config.retry_dpis(),
         "disable_ocr": config.disable_ocr,
         "force_ocr": config.force_ocr,
         "layout_backend": config.layout_backend,

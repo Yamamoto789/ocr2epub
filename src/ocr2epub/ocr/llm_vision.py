@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -13,6 +14,7 @@ from .llm import (
     SYSTEM_POLICY,
     LLMOCRProvider,
     LLMOCRRequest,
+    LLMOCRResult,
     create_llm_provider,
     encode_image,
     is_local_endpoint,
@@ -482,6 +484,8 @@ class LLMVisionOCRBackend(OCRBackend):
         self._provider: LLMOCRProvider | None = None
         self._api_key: str | None = None
         self._last_diagnostics: dict[str, Any] = {}
+        self._request_lock = Lock()
+        self._request_count = 0
 
     @property
     def name(self) -> str:
@@ -543,6 +547,22 @@ class LLMVisionOCRBackend(OCRBackend):
             "host_allow_list_required": not is_local_endpoint(self.endpoint),
         }
 
+    def _transcribe(self, request: LLMOCRRequest) -> LLMOCRResult:
+        assert self._provider is not None
+        # Table crops may run concurrently. Count attempts, including truncated
+        # responses, without serializing the provider calls or logging content.
+        with self._request_lock:
+            self._request_count += 1
+        return self._provider.transcribe(request)
+
+    def request_summary(self) -> dict[str, int | bool]:
+        with self._request_lock:
+            count = self._request_count
+        return {
+            "ocr_llm_requests": count,
+            "ocr_llm_remote": count > 0 and not is_local_endpoint(self.endpoint),
+        }
+
     def recognize(
         self,
         image_path: Path,
@@ -567,14 +587,14 @@ class LLMVisionOCRBackend(OCRBackend):
             api_key=self._api_key,
             endpoint=self.endpoint,
         )
-        result = self._provider.transcribe(request)
+        result = self._transcribe(request)
         text = sanitize_transcription(result.text)
         hallucination_state = None
         if looks_like_chat_hallucination(text) or looks_like_derailed_output(text):
             # One retry: derailment is not fully deterministic. If the retry also
             # derails, emit no text so the page falls back to an image with an
             # ``ocr_returned_no_words`` QA record instead of poisoning the book.
-            retry = self._provider.transcribe(request)
+            retry = self._transcribe(request)
             retry_text = sanitize_transcription(retry.text)
             if looks_like_chat_hallucination(retry_text) or looks_like_derailed_output(retry_text):
                 text = ""
@@ -632,7 +652,7 @@ class LLMVisionOCRBackend(OCRBackend):
             api_key=self._api_key,
             endpoint=self.endpoint,
         )
-        return self._provider.transcribe(request).text
+        return self._transcribe(request).text
 
 
 def _parse_allowed_hosts(value: str) -> frozenset[str]:

@@ -1,0 +1,12 @@
+{
+  "name": "ocr2epub-demo",
+  "private": true,
+  "scripts": { "build": "node build.mjs" },
+  "dependencies": {
+    "fflate": "0.8.2",
+    "pdfjs-dist": "5.4.624",
+    "tesseract.js": "6.0.1",
+    "tesseract.js-core": "6.1.2"
+  },
+  "devDependencies": { "typescript": "5.9.3" }
+}

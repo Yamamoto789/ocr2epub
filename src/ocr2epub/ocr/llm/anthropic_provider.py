@@ -5,7 +5,7 @@ import urllib.error
 import urllib.request
 from typing import Any, NoReturn
 
-from ...errors import OCRExecutionError
+from ...errors import OCRExecutionError, OCRTruncatedError
 from .base import (
     SYSTEM_POLICY,
     LLMOCRProvider,
@@ -116,6 +116,8 @@ def _post(
         decoded = json.loads(raw.decode("utf-8", errors="replace"))
     except json.JSONDecodeError as exc:
         raise OCRExecutionError(f"OCR LLM response is not valid JSON: {exc}") from exc
+    if decoded.get("stop_reason") in {"max_tokens", "model_context_window_exceeded"}:
+        raise OCRTruncatedError("OCR model hit its output limit")
     content = decoded.get("content")
     if not isinstance(content, list) or not content:
         raise OCRExecutionError("OCR LLM response lacks a content array")

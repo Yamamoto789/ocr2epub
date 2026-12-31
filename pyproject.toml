@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ocr2epub"
-version = "0.3.0"
+version = "0.4.0"
 description = "Offline-first PDF to reflowable EPUB 3 conversion with selectable OCR text"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -22,6 +22,7 @@ classifiers = [
   "Topic :: Text Processing :: Markup :: XML",
 ]
 dependencies = [
+  "pyobjc-framework-Vision>=10,<14; sys_platform == 'darwin'",
   "opencc-python-reimplemented>=0.1.7,<0.2",
   "PyMuPDF>=1.24,<2",
   "Pillow>=10,<13",
@@ -30,6 +31,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+local-lm = [
+  "numpy>=1.26,<3",
+  "onnxruntime>=1.20,<2",
+]
 ui = [
   "numpy>=1.26,<2",
   "streamlit>=1.57,<2",
@@ -74,6 +79,7 @@ ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
 "streamlit_app.py" = ["RUF001"]
+"proof_app.py" = ["RUF001"]
 "src/ocr2epub/ui_workflow.py" = ["RUF001"]
 "tests/test_ui_workflow.py" = ["RUF001"]
 
@@ -91,7 +97,7 @@ untyped_calls_exclude = ["pymupdf"]
 exclude = ["^build/"]
 
 [[tool.mypy.overrides]]
-module = ["opencc", "pymupdf", "PIL", "PIL.*", "paddleocr", "paddle", "paddle.*"]
+module = ["tesserocr", "onnxruntime", "Vision", "Foundation", "objc", "opencc", "pymupdf", "PIL", "PIL.*", "paddleocr", "paddle", "paddle.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

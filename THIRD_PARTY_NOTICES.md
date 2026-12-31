@@ -1,21 +1,18 @@
-# Third-party notices
+# OCR2EPUB v0.4.0 — distribution notices
 
-This repository contains original `ocr2epub` source under the Apache License 2.0. It does not vendor the dependencies listed below; normal installation resolves them separately under their own terms.
+The project's own source files retain the Apache License 2.0 in LICENSE. The combined desktop application including PyMuPDF is distributed under GNU AGPL version 3. The full text is in THIRD_PARTY_LICENSES/AGPL-3.0.txt. Third-party components retain their original licenses. The application is provided without warranty.
 
-| Component | Role | Declared/runtime license note |
-|---|---|---|
-| PyMuPDF | PDF parsing, text/image extraction, rendering | Dual licensed under GNU AGPL 3.0 or an Artifex commercial license. Users and distributors must select and comply with an applicable PyMuPDF license. The installed distribution's `COPYING` file is reproduced in `THIRD_PARTY_LICENSES/PyMuPDF-COPYING`. |
-| Pillow | Image decoding, metrics, and encoding | HPND-style Pillow license. |
-| defusedxml | Defensive XML parsing in the EPUB checker | Python Software Foundation license. |
-| Pydantic | Strict optional LLM response schemas | MIT license. |
-| Tesseract OCR | External local OCR executable | Apache License 2.0. Not bundled. Traineddata files may carry their own notices. |
-| Leptonica | Image processing used by Tesseract | BSD-style license. Not bundled directly by this project. |
-| pytest / pytest-cov | Development and test tooling | MIT license. Development-only. |
-| Ruff | Optional formatter/static checker | MIT license. Development-only. |
-| Black | Optional formatter | MIT license. Development-only. |
-| mypy | Optional type checker | MIT license. Development-only. |
-| EPUBCheck | Optional external EPUB conformance check | BSD-style license. Not bundled. |
+## Source and build instructions
 
-The installed PyMuPDF package reports: `Dual Licensed - GNU AFFERO GPL 3.0 or Artifex Commercial License`. Apache-2.0 licensing of this repository does not replace or weaken obligations imposed by PyMuPDF or any other dependency.
+- [Tagged application source and build scripts](https://github.com/Yamamoto789/ocr2epub/tree/v0.4.0) · [Source archive](https://github.com/Yamamoto789/ocr2epub/archive/refs/tags/v0.4.0.tar.gz) · [Build instructions](https://github.com/Yamamoto789/ocr2epub/blob/v0.4.0/desktop/BUILD.md).
+- [Release and SHA-256 manifest](https://github.com/Yamamoto789/ocr2epub/releases/tag/v0.4.0). Download the corresponding [PyMuPDF 1.28.2 source](https://github.com/Yamamoto789/ocr2epub/releases/download/v0.4.0/pymupdf-1.28.2.tar.gz) and [MuPDF 1.28.2 source](https://github.com/Yamamoto789/ocr2epub/releases/download/v0.4.0/mupdf-1.28.2-source.tar.gz) from the same release. Upstream archives are unmodified. The Python binding and native PDF engine are from Artifex Software.
+- Third-party package versions are recorded in desktop/mac-versions.txt and desktop/windows-versions.txt. Python distribution metadata and available license files are under runtime's site-packages. The Windows embedded distribution includes its own LICENSE.txt. The Mac runtime includes lib/python3.12/LICENSE.txt.
+- The desktop archives include the application source and trained data. A Git checkout excludes the trained data and model weights. For a rebuild, copy the app/resource and app/.models folders from an extracted release to the project root, or obtain the same files from the sources below.
 
-No model weights, OCR traineddata, fonts, test books, API credentials, or user data are included in the project archive.
+## Included data and libraries
+
+- [Tesseract](https://tesseract-ocr.github.io/) and tessdata_fast (eng, chi_sim, chi_tra, chi_sim_vert, chi_tra_vert), Apache-2.0. The desktop binding is [tesserocr 2.13.0](https://pypi.org/project/tesserocr/2.13.0/) with Leptonica. The source CLI can also use a system Tesseract installation.
+- [BERT base Chinese](https://huggingface.co/google-bert/bert-base-chinese), Apache-2.0, via [Xenova's ONNX conversion](https://huggingface.co/Xenova/bert-base-chinese/tree/18b8e1c8e40928dbaa1f7e7f49a4c64c94f6785b). The two files are onnx/model_quantized.onnx and vocab.txt. See LOCAL-PROOF.md. ONNX Runtime is MIT licensed.
+- CPython (PSF), Streamlit (Apache-2.0), NumPy (BSD), pandas (BSD), PyArrow (Apache-2.0), Pillow (HPND), defusedxml (PSF), Pydantic (MIT) and the packages listed in the platform manifests. PyObjC bridges to system Vision on macOS.
+- On Windows the launcher checks for the Microsoft Visual C++ Redistributable x64 installed on the system. No separate copy of the msvc-runtime wheel is included.
+- The independent browser demo uses PDF.js, Tesseract.js, Tesseract.js Core and fflate. Its own notices and licenses ship in notices.txt and lib/wasm.

@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
-from ocr2epub.config import ConfigurationError, ConversionConfig
+from ocr2epub.config import ConversionConfig
+from ocr2epub.errors import ConfigurationError
 from ocr2epub.ocr.llm_vision import strip_injected_meta_sentences
 from ocr2epub.ocr.reading_order import detect_vertical_layout
 
@@ -80,3 +81,23 @@ def test_vertical_text_mode_is_validated() -> None:
     assert ConversionConfig(vertical_text_mode="on").validate()
     with pytest.raises(ConfigurationError):
         ConversionConfig(vertical_text_mode="sideways").validate()
+
+
+@pytest.mark.parametrize("layout", ["tiers_with_spanning_title", "nearby_annotation"])
+def test_silent_merge_of_vertical_regions_is_rejected(layout: str) -> None:
+    from ocr2epub.ocr.columns import column_bounds
+
+    page = Image.new("L", (600, 800), color=255)
+    draw = ImageDraw.Draw(page)
+    for x in range(50, 570, 65):
+        for y in range(50, 722, 48):
+            draw.rectangle((x, y, x + 36, y + 36), fill=30)
+    assert len(column_bounds(page)) == 8
+    if layout == "tiers_with_spanning_title":
+        # The first column crosses the gap. The full-page row projection
+        # therefore has no completely blank band between the two tiers.
+        draw.rectangle((115, 320, 560, 449), fill=255)
+    else:
+        # Three pixels of separation are too few to form a full gutter.
+        draw.rectangle((90, 125, 99, 410), fill=20)
+    assert column_bounds(page) == []

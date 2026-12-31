@@ -534,3 +534,41 @@ def test_role_turn_detection_does_not_fire_on_ordinary_prose() -> None:
     assert not looks_like_derailed_output("黨的建設和政權的建制方面：有「蘇維埃」、「人民委員會」。")
     # A real chat turn starts its line.
     assert looks_like_derailed_output("你說的這些都是事實。\n用戶: 你說的這些都是事實。")
+
+
+@pytest.mark.parametrize(
+    ("provider", "response"),
+    [
+        ("openai", {"choices": [{"message": {"content": "partial"}, "finish_reason": "length"}]}),
+        (
+            "anthropic",
+            {"content": [{"type": "text", "text": "partial"}], "stop_reason": "max_tokens"},
+        ),
+    ],
+)
+def test_truncated_ocr_retains_scan_without_caching(
+    provider: str,
+    response: dict[str, Any],
+    tmp_path: Path,
+    image_only_pdf: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ocr2epub.converter import convert_pdf
+
+    _patch_opener(monkeypatch, response)
+    cache = tmp_path / "cache"
+    config = ConversionConfig(
+        ocr_backend="llm-vision",
+        ocr_llm_provider=provider,
+        ocr_llm_model="synthetic",
+        ocr_llm_endpoint="http://127.0.0.1:8000/v1/chat/completions",
+        ocr_cache_dir=str(cache),
+        force_ocr=True,
+    )
+    result = convert_pdf(image_only_pdf, tmp_path / "truncated.epub", config=config)
+    assert result.qa_report["summary"]["ocr_truncated_pages"] == [1]
+    page = result.qa_report["pages"][0]
+    assert page["selected_source"] == "none"
+    assert page["retained_image_count"] > 0
+    assert "partial" not in page["sample"]
+    assert not list(cache.rglob("page-*.json"))

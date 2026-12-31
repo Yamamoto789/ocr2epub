@@ -200,16 +200,39 @@ class PDFSource:
             entropy=round(entropy, 4),
         )
 
-    def render_ocr_image(self, page_number: int, destination: Path, *, dpi: int) -> None:
+    def has_unread_body(self, page_number: int, words: tuple[WordBox, ...]) -> bool:
+        """Is there substantial ink away from the few detected text boxes?
+
+        On a sparse scan, a logo, a speck or a mark on a drawing can be
+        mistaken for the entire page. Inspect only a small grayscale preview.
+        """
+        page = self.page(page_number)
+        pix = page.get_pixmap(dpi=48, colorspace=pymupdf.csGRAY, alpha=False)
+        image = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+        sx, sy = pix.width / page.rect.width, pix.height / page.rect.height
+        for w in words:
+            image.paste(
+                255,
+                (int(w.x0 * sx) - 2, int(w.y0 * sy) - 2, int(w.x1 * sx) + 3, int(w.y1 * sy) + 3),
+            )
+        dx, dy = pix.width // 10, pix.height // 10
+        body = image.crop((dx, dy, pix.width - dx, pix.height - dy))
+        return sum(body.histogram()[:205]) > 0.005 * body.width * body.height
+
+    def render_ocr_image(
+        self, page_number: int, destination: Path, *, dpi: int, grayscale: bool = False
+    ) -> None:
         page = self.page(page_number)
         try:
             pixmap = page.get_pixmap(
                 dpi=dpi,
-                colorspace=pymupdf.csRGB,
+                colorspace=pymupdf.csGRAY if grayscale else pymupdf.csRGB,
                 alpha=False,
                 annots=True,
             )
-            image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+            image = Image.frombytes(
+                "L" if grayscale else "RGB", (pixmap.width, pixmap.height), pixmap.samples
+            )
             image.save(destination, format="PNG", optimize=False)
         except Exception as exc:
             raise PDFError(f"OCR rendering failed on page {page_number}: {exc}") from exc
