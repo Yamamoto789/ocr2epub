@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from .config import ConversionConfig
@@ -61,6 +61,18 @@ def scan(
     progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, int | str]:
     config = pass_config(name, language)
+    return scan_pages(pdf, cache_dir, config, progress=progress)
+
+
+def scan_pages(
+    pdf: Path,
+    cache_dir: Path,
+    config: ConversionConfig,
+    *,
+    numbers: Sequence[int] | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> dict[str, int | str]:
+    """Read a disjoint page selection with one reusable, process-local OCR engine."""
     cache = scan_cache(cache_dir, sha256_file(pdf), config)
     engine = create_ocr_backend(
         config.ocr_backend, languages=config.ocr_languages, psm=config.tesseract_psm
@@ -68,7 +80,8 @@ def scan(
     checked = False
     with PDFSource(pdf) as source, tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "page.png"
-        for number in range(1, source.page_count + 1):
+        selected = range(1, source.page_count + 1) if numbers is None else numbers
+        for ordinal, number in enumerate(selected, 1):
             if cache.get(number) is None:
                 if not checked:
                     engine.check()
@@ -81,5 +94,5 @@ def scan(
                 cache.put(number, page, diagnostics=engine.last_diagnostics())
             source.release_page_cache()
             if progress:
-                progress(number, source.page_count)
+                progress(ordinal, len(selected))
     return cache.stats()

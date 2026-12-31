@@ -284,7 +284,7 @@ def proofread(
     model: Record = {}
     predict_gap = None
     if model_dir:
-        from .local_lm import MODEL_ID, REVISION, SCHEMA, ChineseBert, score_book
+        from .local_lm import MODEL_ID, REVISION, SCHEMA, ChineseBert, batch_size, score_book
 
         def model_progress(n: int, total: int) -> None:
             if progress:
@@ -296,6 +296,7 @@ def proofread(
             "id": MODEL_ID,
             "revision": REVISION,
             "scoring_version": SCHEMA,
+            "batch_size": batch_size(),
             "chinese_characters": sum(map(len, predictions.values())),
             "pages_scored": sum(bool(v) for v in predictions.values()),
         }

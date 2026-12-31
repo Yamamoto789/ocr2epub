@@ -63,7 +63,7 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
             data = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("png")
         return {**info, "page": n, "image": base64.b64encode(data).decode("ascii")}
 
-    if request["action"] != "convert":
+    if request["action"] not in {"convert", "prepare", "finish"}:
         raise ValueError("未知任務")
     from ocr2epub.config import ConversionConfig
 
@@ -92,6 +92,64 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
         # Conversion and proofing already key raw pages by PDF and engine settings.
         ocr_cache_dir=str(cache),
     ).validate()
+    from ocr2epub.util import sha256_file
+
+    model_dir = ROOT / ".models/bert-base-chinese" if language != "en" else None
+
+    def update(stage: str, current: int, total: int) -> None:
+        emit("progress", stage=stage, current=current, total=total)
+
+    if request["action"] == "prepare":
+        from ocr2epub.proof_scan import pass_config, scan_pages, selected_passes
+
+        stage = request["stage"]
+        part, count = request["part"], request["count"]
+        if not 0 <= part < count <= 4:
+            raise ValueError("無效的工作分配")
+        if stage == "primary":
+            if engine != "tesseract" or not options["force"]:
+                raise ValueError("僅限全新 Tesseract 辨識")
+            task = cfg
+        elif not proof:
+            raise ValueError("未啟用校對")
+        elif stage == "bert" and model_dir and count == 1:
+            from ocr2epub.local_lm import score_book
+
+            score_book(Path(request["epub"]), model_dir, cache, lambda n, t: update(stage, n, t))
+            return {"processed": len(pages)}
+        elif stage in selected_passes("mac" if engine == "apple-vision" else "portable"):
+            task = pass_config(stage, language)
+        else:
+            raise ValueError("無效的校對步驟")
+        stats = scan_pages(
+            path, cache, task, numbers=pages[part::count], progress=lambda n, t: update(stage, n, t)
+        )
+        return {"stats": stats}
+
+    if request["action"] == "finish":
+        from ocr2epub.proof import proofread
+
+        epub = Path(request["epub"])
+        if (
+            not proof
+            or sha256_file(path) != request["pdfHash"]
+            or sha256_file(epub) != request["epubHash"]
+        ):
+            raise ValueError("校對前來源檔案已變更")
+        # Re-read through the normal cache validators. If a worker failed or
+        # an entry is absent or corrupt, only that work is repeated.
+        summary = proofread(
+            path,
+            epub,
+            epub.parent / "proof",
+            language=language,
+            model_dir=model_dir,
+            profile="mac" if engine == "apple-vision" else "portable",
+            cache_dir=cache,
+            progress=lambda stage, n, t: update(stage, n, t) if stage == "compare" else None,
+        )
+        return {"review": summary["differences"]}
+
     folder = create_job_directory(Path(request["folder"]), label=title)
 
     def progress(event: dict[str, Any]) -> None:
@@ -111,7 +169,25 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
     summary = report["conversion_summary"]
     review = None
     warning = None
-    if proof:
+    deferred = proof and request.get("deferProof", False)
+    if deferred:
+        # Avoid starting a pool on a warm rerun. File counts only guide scheduling.
+        # proofread still verifies every cache entry and repairs misses.
+        from ocr2epub.proof_scan import pass_config, scan_cache, selected_passes
+
+        digest = json.loads(result.qa_report.read_bytes())["input"]["sha256"]
+        profile = "mac" if engine == "apple-vision" else "portable"
+        deferred = any(
+            sum(
+                1
+                for _ in scan_cache(cache, digest, pass_config(name, language)).directory.glob(
+                    "page-*.json"
+                )
+            )
+            < 0.95 * len(pages)
+            for name in selected_passes(profile)
+        )
+    if proof and not deferred:
         from ocr2epub.proof import proofread
 
         try:
@@ -120,12 +196,10 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
                 result.final_epub,
                 folder / "proof",
                 language=language,
-                model_dir=ROOT / ".models/bert-base-chinese" if language != "en" else None,
+                model_dir=model_dir,
                 profile="mac" if engine == "apple-vision" else "portable",
                 cache_dir=cache,
-                progress=lambda stage, n, total: emit(
-                    "progress", stage=stage, current=n, total=total
-                ),
+                progress=update,
             )["differences"]
         except Exception as exc:
             # Keep the valid EPUB available even if an optional pass fails.
@@ -139,6 +213,8 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
         "review": review,
         "warning": warning,
         "imagePages": summary["scan_review_pages"],
+        "pdfHash": digest if deferred else None,
+        "epubHash": sha256_file(result.final_epub) if deferred else None,
     }
 
 

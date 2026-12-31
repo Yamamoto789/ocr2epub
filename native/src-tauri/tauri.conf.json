@@ -1,6 +1,6 @@
 {
   "productName": "OCR2EPUB Next",
-  "version": "0.5.0-alpha.1",
+  "version": "0.5.0-alpha.2",
   "identifier": "com.yamamoto789.ocr2epub.next",
   "build": {
     "beforeDevCommand": "npm run dev",

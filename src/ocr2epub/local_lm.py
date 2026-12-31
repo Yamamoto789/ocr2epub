@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -19,6 +20,16 @@ SCHEMA = 2
 STRIDE = 7
 WINDOW = 160
 MARGIN = 16
+BATCH_ENV = "OCR2EPUB_BERT_BATCH"
+MAX_BATCH = 4  # Each row adds up to ~16 MB of raw logits, plus the model's own buffers.
+
+
+def batch_size() -> int:
+    """Rows per inference: 1 (default) is exact, 2 to 4 is an opt-in approximation."""
+    value = os.environ.get(BATCH_ENV, "").strip() or "1"
+    if value not in {str(n) for n in range(1, MAX_BATCH + 1)}:
+        raise ValueError(f"{BATCH_ENV} must be a whole number from 1 to {MAX_BATCH}")
+    return int(value)
 
 
 def chinese(c: str) -> bool:
@@ -76,9 +87,16 @@ class ChineseBert:
             "prob": round(1 / float(np.exp(logits - logits[top]).sum()), 6),
         }
 
-    def predict(self, text: str) -> list[Record]:
+    def predict(self, text: str, batch: int = 1) -> list[Record]:
+        """Score every Chinese character. Only batch=1 gives the reference scores.
+
+        The quantized model picks one activation scale per tensor, across all rows,
+        so rows that share a batch change each other's logits.
+        """
         import numpy as np
 
+        if not 1 <= batch <= MAX_BATCH:
+            raise ValueError(f"batch must be from 1 to {MAX_BATCH}")
         # Character offsets always refer to the original XHTML paragraph text.
         # Keep punctuation and digits as context, never predict them as edits.
         offsets = [i for i, c in enumerate(text) if not c.isspace()]
@@ -88,17 +106,25 @@ class ChineseBert:
             lo = max(0, base - MARGIN)
             hi = min(len(ids), base + WINDOW + MARGIN)
             raw = [self.vocab["[CLS]"], *ids[lo:hi], self.vocab["[SEP]"]]
-            for k in range(STRIDE):
-                sites = [
+            groups = [
+                [
                     j
                     for j in range(base + k, min(base + WINDOW, len(ids)), STRIDE)
                     if chinese(text[offsets[j]])
                 ]
-                if not sites:
-                    continue
+                for k in range(STRIDE)
+            ]
+            groups = [group for group in groups if group]
+            # Batch only within a window: equal lengths, so no padding is needed and
+            # the scores of a page depend on nothing but its text and batch size.
+            for start in range(0, len(groups), batch):
+                chunk = groups[start : start + batch]
+                rows = [row for row, group in enumerate(chunk) for _ in group]
+                sites = [j for group in chunk for j in group]
                 mask = [j - lo + 1 for j in sites]
-                x = np.array([raw], dtype=np.int64)
-                x[0, mask] = self.vocab["[MASK]"]
+                x = np.array([raw] * len(chunk), dtype=np.int64)
+                x[rows, mask] = self.vocab["[MASK]"]
+                # Indexing copies the masked cells, so the full output is freed at once.
                 logits = self.session.run(
                     ["logits"],
                     {
@@ -106,7 +132,7 @@ class ChineseBert:
                         "attention_mask": np.ones_like(x),
                         "token_type_ids": np.zeros_like(x),
                     },
-                )[0][0, mask]
+                )[0][rows, mask]
                 if not np.isfinite(logits).all():
                     raise ValueError("Invalid model output")
                 for j, logit in zip(sites, logits, strict=True):
@@ -126,11 +152,14 @@ class ChineseBert:
 def score_book(
     epub: Path, model_dir: Path, cache: Path, progress: Callable[[int, int], None] | None = None
 ) -> dict[int, list[Record]]:
+    batch = batch_size()
     digest = sha256_file(epub)
     pages = read_pages(epub)
     model = ChineseBert(model_dir)
     output = {}
-    folder = cache / f"bert-{SCHEMA}-{REVISION}-{digest}"
+    # Batched scores are approximate: never mix them with exact ones, or across sizes.
+    mode = "" if batch == 1 else f"batch{batch}-"
+    folder = cache / f"bert-{SCHEMA}-{mode}{REVISION}-{digest}"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     for n, blocks in sorted(pages.items()):
         path = folder / f"page-{n:06d}.json"
@@ -147,7 +176,7 @@ def score_book(
             or data.get("text_sha256") != key
             or data.get("hash") != sha256_text(json.dumps(data.get("scores"), sort_keys=True))
         ):
-            scores = model.predict(text)
+            scores = model.predict(text, batch=batch)
             data = {
                 "text_sha256": key,
                 "scores": scores,

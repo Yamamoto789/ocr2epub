@@ -20,13 +20,15 @@ import {
 import "./style.css"
 import icon from "../src-tauri/icons/book.svg"
 
-type Boot = { folder: string; mac: boolean; sample: string | null }
+type Boot = { folder: string; mac: boolean; sample: string | null; capacity: number }
 type Book = { title: string; pages: number; page: number; path: string; bytes: number; image: string }
 type Options = {
   language: string
   engine: string
   title: string
   pages: string
+  workers: number
+  batch: number
   proof: boolean
   force: boolean
 }
@@ -42,6 +44,9 @@ type Result = {
   imagePages: number[]
 }
 const labels: Record<string, string> = {
+  primary: "多程序文字辨識",
+  parallel: "並行校對",
+  validate: "檢查校對資料",
   ocr: "轉換頁面",
   bert: "中文模型校對",
   tesseract: "文字辨識",
@@ -56,6 +61,8 @@ const defaults = {
   title: "",
   pages: "all",
   proof: false,
+  workers: 0,
+  batch: 1,
   force: true,
 }
 const nameOf = (path: string) => path.split(/[\\/]/).pop()
@@ -202,7 +209,10 @@ function App() {
     const channel = new Channel<Progress>()
     channel.onmessage = (p) => setProgress(p)
     try {
-      const output = await invoke<Result>("convert", { path: input.path, options, progress: channel })
+      // Startup costs outweigh parallelism on short documents and single-page samples.
+      const short = input.pages < 8 || /^\d+$/.test(options.pages.trim())
+      const settings = options.workers === 0 && short ? { ...options, workers: 1 } : options
+      const output = await invoke<Result>("convert", { path: input.path, options: settings, progress: channel })
       setResult(output)
       return output
     } catch (e) {
@@ -235,7 +245,7 @@ function App() {
         setOpt((old) => ({ ...old, engine: data.mac ? "apple-vision" : "tesseract" }))
         if (data.sample) {
           const sample = await load(data.sample)
-          const testOptions = { ...defaults, title: "Local reading", language: "en", proof: true }
+          const testOptions = { ...defaults, title: "Local reading", language: "en", proof: true, workers: 2 }
           setOpt(testOptions)
           const out = sample && (await start(sample, testOptions))
           const ok = Boolean(
@@ -276,9 +286,12 @@ function App() {
 
   const running = busy === "running" || busy === "stopping"
   const percent = progress ? Math.round((progress.current * 100) / progress.total) : 0
-  const status = progress
-    ? (labels[progress.stage] ?? progress.stage) + "　" + progress.current + " / " + progress.total
-    : "正在準備轉換"
+  const status = !progress
+    ? "正在準備轉換"
+    : progress.stage === "validate"
+      ? labels.validate
+      : (labels[progress.stage] ?? progress.stage) +
+        (["primary","parallel"].includes(progress.stage) ? "　"+percent+"%" : "　"+progress.current+" / "+progress.total)
   const resetPage = () => setPageText(String(book?.page ?? ""))
   const changePage = () => {
     const n = Number(pageText)
@@ -293,7 +306,7 @@ function App() {
         <h1>
           OCR2EPUB <em>Next</em>
         </h1>
-        <span className="version">0.5 α</span>
+        <span className="version">0.5 α2</span>
         <span className="private">
           <ShieldCheck size={17} />
           僅在本機處理
@@ -480,6 +493,30 @@ function App() {
                   onChange={(e) => set({ proof: e.target.checked })}
                 />
               </label>
+              {(opt.proof || (opt.engine === "tesseract" && opt.force)) && (
+                <div className="row">
+                  <label>
+                    並行程序上限
+                    <select value={opt.workers} onChange={(e) => set({ workers: Number(e.target.value) })}>
+                      <option value={0}>自動（{setup?.capacity ?? 1}）</option>
+                      <option value={1}>1 · 依序執行</option>
+                      {[2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
+                    </select>
+                  </label>
+                  {opt.proof && opt.language !== "en" && (
+                    <label>
+                      BERT 批次大小
+                      <select value={opt.batch} onChange={(e) => set({ batch: Number(e.target.value) })}>
+                        <option value={1}>1 · 標準</option>
+                        {[2, 3, 4].map((n) => <option key={n} value={n}>{n} · 實驗</option>)}
+                      </select>
+                    </label>
+                  )}
+                </div>
+              )}
+              {opt.proof && opt.language !== "en" && opt.batch > 1 && (
+                <small className="warn">批次模式可能改變模型分數與校對提示。需要重現原結果時請用標準模式。</small>
+              )}
               <div className="group">
                 輸出資料夾
                 <button className="path" title={setup?.folder} onClick={folder}>

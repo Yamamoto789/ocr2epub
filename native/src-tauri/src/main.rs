@@ -1,31 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod scheduler;
+use scheduler::{Reply, Runner};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::BufReader,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::Command,
     sync::{Arc, Mutex},
 };
 use tauri::{ipc::Channel, Manager, State};
 
-type Reply = Result<Value, String>;
-#[derive(Default)]
-struct Running {
-    child: Option<Child>,
-    cancelled: bool,
-}
-
 #[derive(Clone)]
 struct Desk {
-    python: PathBuf,
-    worker: PathBuf,
-    bundled: bool,
+    runner: Runner,
     home: PathBuf,
     folder: Arc<Mutex<PathBuf>>,
     last_output: Arc<Mutex<Option<PathBuf>>>,
-    running: Arc<Mutex<Running>>,
     smoke: bool,
 }
 
@@ -68,103 +60,21 @@ impl Desk {
             worker = project.join("native/worker.py");
         }
         Ok(Self {
-            python,
-            worker,
-            bundled,
+            runner: Runner::new(python, worker, bundled),
             home,
             folder: Arc::new(Mutex::new(folder)),
             last_output: Default::default(),
-            running: Default::default(),
             smoke,
         })
     }
 
-    fn cancel(&self) -> Result<bool, String> {
-        let mut state = self.running.lock().unwrap();
-        if let Some(child) = state.child.as_mut() {
-            if child.try_wait().map_err(err)?.is_none() {
-                child.kill().map_err(err)?;
-                state.cancelled = true;
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    // One reader owns stdout. Only short state transitions hold the mutex,
-    // so cancel and window close can stop a worker blocked in native OCR.
     fn run(&self, request: Value, progress: Option<Channel<Value>>) -> Reply {
-        let mut command = Command::new(&self.python);
-        command
-            .args(["-I", "-B", "-u", "-X", "utf8"])
-            .arg(&self.worker)
-            .current_dir(self.worker.parent().ok_or("缺少轉換核心")?)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .env("OCR2EPUB_DESKTOP", if self.bundled { "1" } else { "0" });
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let (mut stdin, stdout) = {
-            let mut state = self.running.lock().unwrap();
-            if state.child.is_some() {
-                return Err("另一個任務正在執行".into());
+        self.runner.run(request, &|msg| {
+            if let Some(channel) = &progress {
+                let _ = channel.send(msg);
             }
-            let mut child = command
-                .spawn()
-                .map_err(|e| format!("無法啟動本機轉換核心。{e}"))?;
-            let pipes = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
-            state.child = Some(child);
-            state.cancelled = false;
-            pipes
-        };
-        let input = stdin.write_all(request.to_string().as_bytes());
-        drop(stdin);
-        let mut reply = Err("轉換核心未回傳結果，請檢查安裝檔案。".to_string());
-        let mut failed = input.is_err();
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else {
-                failed = true;
-                break;
-            };
-            if let Some(message) = parse(&line) {
-                match message["kind"].as_str() {
-                    Some("progress") => {
-                        if let Some(channel) = &progress {
-                            let _ = channel.send(message);
-                        }
-                    }
-                    Some("result") => reply = Ok(message),
-                    Some("error") => {
-                        reply = Err(message["message"]
-                            .as_str()
-                            .unwrap_or("處理失敗")
-                            .to_string())
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let mut state = self.running.lock().unwrap();
-        let mut child = state.child.take().unwrap();
-        if failed {
-            let _ = child.kill();
-        }
-        let status = child.wait().map_err(err)?;
-        if state.cancelled {
-            return Err("CANCELLED".into());
-        }
-        if failed || (!status.success() && reply.is_ok()) {
-            return Err("轉換程序意外中斷".into());
-        }
-        reply
+        })
     }
-}
-
-fn parse(line: &str) -> Option<Value> {
-    serde_json::from_str(line.strip_prefix("OCR2EPUB:")?).ok()
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -184,7 +94,7 @@ async fn boot(desk: State<'_, Desk>) -> Reply {
             Value::Null
         };
         let folder = desk.folder.lock().unwrap().clone();
-        Ok(json!({"folder":folder,"mac":cfg!(target_os="macos"),"sample":sample}))
+        Ok(json!({"folder":folder,"mac":cfg!(target_os="macos"),"sample":sample,"capacity":scheduler::capacity()}))
     })
     .await
     .map_err(err)?
@@ -218,6 +128,14 @@ struct Options {
     pages: String,
     force: bool,
     proof: bool,
+    #[serde(default)]
+    workers: u8,
+    #[serde(default = "single")]
+    batch: u8,
+}
+
+fn single() -> u8 {
+    1
 }
 
 #[tauri::command]
@@ -291,7 +209,7 @@ async fn differences(desk: State<'_, Desk>) -> Result<Vec<Difference>, String> {
 
 #[tauri::command]
 fn cancel(desk: State<'_, Desk>) -> Result<bool, String> {
-    desk.cancel()
+    desk.runner.cancel()
 }
 
 #[tauri::command]
@@ -331,7 +249,7 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
-                let _ = window.state::<Desk>().cancel();
+                let _ = window.state::<Desk>().runner.cancel();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -352,61 +270,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    #[test]
-    fn cancel_worker_then_start_another() {
-        use std::{fs, thread, time::Duration};
-        let home = std::env::temp_dir().join(format!("worker-test-{}", std::process::id()));
-        fs::create_dir(&home).unwrap();
-        let worker = home.join("stub.py");
-        fs::write(
-            &worker,
-            r#"import json, sys, time
-if json.load(sys.stdin)["wait"]:
-    time.sleep(10)
-print('OCR2EPUB:{"kind":"result"}')
-"#,
-        )
-        .unwrap();
-        let desk = Desk {
-            python: "python3".into(),
-            worker,
-            bundled: false,
-            home: home.clone(),
-            folder: Default::default(),
-            last_output: Default::default(),
-            running: Default::default(),
-            smoke: false,
-        };
-        let other = desk.clone();
-        let task = thread::spawn(move || other.run(json!({"wait":true}), None));
-        for _ in 0..200 {
-            if desk.running.lock().unwrap().child.is_some() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(
-            desk.run(json!({"wait":false}), None).unwrap_err(),
-            "另一個任務正在執行"
-        );
-        assert!(desk.cancel().unwrap());
-        assert_eq!(task.join().unwrap().unwrap_err(), "CANCELLED");
-        assert!(!desk.cancel().unwrap());
-        assert_eq!(
-            desk.run(json!({"wait":false}), None).unwrap()["kind"],
-            "result"
-        );
-        fs::remove_file(&desk.worker).unwrap();
-        fs::remove_dir(home).unwrap();
-    }
-
-    #[test]
-    fn protocol_ignores_library_output() {
-        assert!(parse("diagnostic").is_none());
-        assert!(parse("OCR2EPUB:not json").is_none());
-        assert_eq!(parse("OCR2EPUB:{\"current\":2}").unwrap()["current"], 2);
-    }
     #[test]
     fn options_disallow_custom_destinations() {
         let options = json!({"language":"en","engine":"tesseract","title":"test","pages":"all","force":false,"proof":false});
