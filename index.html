@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>OCR2EPUB · 單頁試讀</title>
+<link rel="stylesheet" href="./style.css">
+<script defer src="./lib/tesseract.min.js"></script>
+<script defer src="./lib/zip.js"></script>
+<script defer src="./app.js"></script>
+</head>
+<body>
+<header><div class="line"><strong><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#cbf67a"/><path d="M8 10q6-1 10 3 4-4 10-3v16q-6-1-10 2-4-3-10-2zM18 13v15" fill="none" stroke="#163d31" stroke-width="2"/></svg> OCR2EPUB</strong><span>Live Demo　 /　 單頁試讀</span></div></header>
+<main>
+<div class="intro"><div><h1>把掃描頁變成電子書</h1><p>用範例試試，或選擇自己的 PDF、JPG、PNG。檔案只在瀏覽器內處理。</p></div>
+<button id="pick" class="dark">＋ 選擇本機檔案</button><input id="file" type="file" accept="image/png,image/jpeg,application/pdf" hidden></div>
+<section class="toolbar">
+<label>辨識語言 <select id="lang"><option value="chi_tra+eng">繁體中文＋英文</option><option value="chi_sim+eng">簡體中文＋英文</option><option value="eng" selected>英文</option></select></label>
+<label id="paging" hidden>頁碼 <input id="page" type="number" min="1" value="1"> / <span id="pages"></span></label>
+<button id="sample">重設範例</button>
+<button id="run" class="green">開始辨識 <span aria-hidden="true">→</span></button>
+</section>
+<div class="panes">
+<section><div class="label"><b>01　原始頁面</b><small id="name">合成範例</small></div>
+<div id="paper"><canvas id="preview" aria-label="原始掃描頁預覽"></canvas></div></section>
+<section><div class="label"><b>02　校對文字</b><small id="count">0 字</small></div>
+<textarea id="text" spellcheck="false" aria-label="辨識文字" placeholder="按「開始辨識」，結果會出現在這裡。&#10;對照左側原稿，直接修改文字。"></textarea></section>
+</div>
+<div class="bottom"><span id="status" role="status">已載入英文範例。首次辨識會下載引擎和語言包。</span><button id="save" class="dark" disabled>下載 EPUB ↓</button></div>
+<footer>試用版一次處理一頁，支援 30 MB 以內的檔案。整本轉換、多輪辨識和中文 BERT 校對請使用桌面版。<a href="./notices.txt">開源授權</a></footer>
+</main>
+</body>
+</html>
