@@ -460,6 +460,14 @@ select,
 .stat b {
   gap: 4px;
 }
+.copy {
+  gap: 8px;
+  color: var(--muted);
+}
+.copy button {
+  flex-shrink: 0;
+  outline-offset: -2px;
+}
 .primary {
   width: 100%;
   color: white;
@@ -524,6 +532,10 @@ progress {
 .review .tabs button {
   padding: 5px;
 }
+.review > .tabs {
+  flex-shrink: 0;
+  margin: 0 0 8px;
+}
 .snippets {
   overflow: auto;
 }
@@ -551,6 +563,19 @@ progress {
   background: #ffebae;
   color: #84480d;
   border-radius: 3px;
+}
+.snippets del {
+  color: #8a3d1c;
+  background: #fbe6dc;
+  border-radius: 3px;
+}
+.snippets ins {
+  margin-left: 2px;
+  color: #0f5b3c;
+  background: #d5f0dc;
+  border-radius: 3px;
+  font-weight: 600;
+  text-decoration: none;
 }
 .snippets .evidence {
   margin: 4px 0 0;

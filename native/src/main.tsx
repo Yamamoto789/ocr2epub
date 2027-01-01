@@ -4,6 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import {
   ArrowRight,
+  BookOpen,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -20,6 +21,16 @@ import {
 } from "lucide-react"
 import "./style.css"
 import icon from "../src-tauri/icons/book.svg"
+import {
+  correctable,
+  explainScores,
+  isApplied,
+  remaining,
+  settle,
+  summarizeCorrection,
+  type Correction,
+  type Glyph,
+} from "./correction"
 import {
   destination,
   explainEvidence,
@@ -47,6 +58,7 @@ type Options = {
   acceleration: "auto" | "cpu" | "hardware" | "ane" | "tiny4" | "tiny6" | "hybrid"
   batch: number
   proof: boolean
+  autoCorrect: boolean
   force: boolean
   visual: Visual
 }
@@ -62,6 +74,7 @@ type Result = {
   warning: string | null
   imagePages: number[]
   visual?: VisualResult | null
+  correction?: Correction | null
 }
 const labels: Record<string, string> = {
   primary: "多程序文字辨識",
@@ -75,6 +88,7 @@ const labels: Record<string, string> = {
   zoom: "Vision 放大比對",
   compare: "整理校對報告",
   visual: "視覺模型複查",
+  glyph: "比對字形",
 }
 const defaults: Options = {
   language: "zh-Hant",
@@ -82,6 +96,7 @@ const defaults: Options = {
   title: "",
   pages: "all",
   proof: false,
+  autoCorrect: false,
   workers: 0,
   acceleration: "auto",
   batch: 1,
@@ -102,6 +117,7 @@ type Difference = {
   options?: Record<string, string>
   lm?: { top?: string; signal?: string } | null
   visual?: Evidence
+  glyph?: Glyph
 }
 
 function VisualSettings({
@@ -265,6 +281,7 @@ function Review({
   const [items, setItems] = useState<Difference[]>()
   const [error, setError] = useState("")
   const [offset, setOffset] = useState(0)
+  const [view, setView] = useState<"applied" | "review">("applied")
   const size = 30
   useEffect(() => {
     invoke<Difference[]>("differences")
@@ -273,10 +290,31 @@ function Review({
   }, [])
   if (error) return <p className="review warn">{error}</p>
   if (!items) return <p className="review">正在讀取校對報告…</p>
+  const applied = items.filter(isApplied)
+  const changed = applied.length > 0 && view === "applied"
+  const shown = changed ? applied : items.filter((i) => !isApplied(i))
+  const show = (next: typeof view) => {
+    setView(next)
+    setOffset(0)
+  }
   return (
     <div className="review">
+      {applied.length > 0 && (
+        <div className="tabs" role="group" aria-label="差異類別">
+          <button aria-pressed={changed} onClick={() => show("applied")}>
+            已自動修正 {applied.length}
+          </button>
+          <button
+            aria-pressed={!changed}
+            disabled={applied.length === items.length}
+            onClick={() => show("review")}
+          >
+            待確認 {items.length - applied.length}
+          </button>
+        </div>
+      )}
       <div className="stat">
-        <span>{items.some(i => i.visual) ? "多個來源一致的疑點優先，按下對照原頁" : items.some(i => i.lm?.signal) ? "OCR 與模型一致的疑點優先，按下對照原頁" : "按下差異可對照原頁，正文維持原樣"}</span>
+        <span>{changed ? "只寫入校正版，原檔維持原樣。請按下差異對照原頁" : shown.some(i => i.visual) ? "多個來源一致的疑點優先，按下對照原頁" : shown.some(i => i.lm?.signal) ? "OCR 與模型一致的疑點優先，按下對照原頁" : "按下差異可對照原頁，正文維持原樣"}</span>
         <div className="tabs">
           <button
             aria-label="上一批差異"
@@ -287,15 +325,15 @@ function Review({
           </button>
           <button
             aria-label="下一批差異"
-            disabled={offset + size >= items.length}
+            disabled={offset + size >= shown.length}
             onClick={() => setOffset(offset + size)}
           >
             <ChevronRight size={14} />
           </button>
         </div>
       </div>
-      <div className="snippets" key={offset}>
-        {items.slice(offset, offset + size).map((item, i) => (
+      <div className="snippets" key={view + offset}>
+        {shown.slice(offset, offset + size).map((item, i) => (
           <button
             key={offset + i}
             aria-current={page === item.page}
@@ -304,7 +342,11 @@ function Review({
           >
             <small>
               {offset + i + 1} · 第 {item.page} 頁{"　"}
-              {item.category === "visual" ? (
+              {changed ? (
+                <strong>
+                  已自動修正「{item.original || "∧"}」→「{item.candidate || "刪除"}」
+                </strong>
+              ) : item.category === "visual" ? (
                 <strong>僅視覺模型提出「{item.candidate || "刪除"}」</strong>
               ) : item.category === "model" ? (
                 <strong>
@@ -317,12 +359,27 @@ function Review({
             </small>
             <span>
               {item.before}
-              <mark>{item.original || "∧"}</mark>
+              {changed ? (
+                <>
+                  <del>{item.original}</del>
+                  <ins>{item.candidate}</ins>
+                </>
+              ) : (
+                <mark>{item.original || "∧"}</mark>
+              )}
               {item.after}
             </span>
             <small className="evidence">
               {sources(item).length > 0 && <>候選來源　{sources(item).join("、")}</>}
               {item.visual && <span>{explainEvidence(item.visual)}</span>}
+              {item.glyph && (
+                <>
+                  <span>
+                    {changed ? "修正依據" : "未自動修正"}　{item.glyph.reason}
+                  </span>
+                  <span>{explainScores(item.glyph)}</span>
+                </>
+              )}
             </small>
           </button>
         ))}
@@ -346,7 +403,7 @@ function App() {
   const busyRef = useRef(false)
   const set = ({ visual, ...change }: Change) => {
     // Consent covers one conversion with exactly these settings, so any other change revokes it.
-    setOpt((old) => ({ ...old, ...change, visual: { ...old.visual, consent: false, ...visual } }))
+    setOpt((old) => settle({ ...old, ...change, visual: { ...old.visual, consent: false, ...visual } }))
     setMessage("")
     setResult(undefined)
   }
@@ -361,7 +418,8 @@ function App() {
       setBook(b)
       setPageText(String(b.page))
       if (!navigate) {
-        set({ title: b.title, pages: "all" })
+        // Automatic corrections are chosen for one book at a time.
+        set({ title: b.title, pages: "all", autoCorrect: false })
         setRange(false)
         setSeconds(0)
       }
@@ -409,7 +467,7 @@ function App() {
       // Startup costs outweigh parallelism on short documents and single-page samples.
       const short = input.pages < 8 || /^\d+$/.test(options.pages.trim())
       const settings: Options = {
-        ...options,
+        ...settle(options),
         workers: options.workers === 0 && short ? 1 : options.workers,
         visual: request(options.visual, options.proof),
       }
@@ -498,6 +556,7 @@ function App() {
   const target = destination(visual)
   const issue = problem(visual, setup?.novitaKey)
   const summary = result?.visual && summarize(result.visual, target.external)
+  const correction = result?.correction
   const resetPage = () => setPageText(String(book?.page ?? ""))
   const changePage = () => {
     const n = Number(pageText)
@@ -706,6 +765,25 @@ function App() {
                   onChange={(e) => set({ proof: e.target.checked })}
                 />
               </label>
+              <label className="switch">
+                <span>
+                  自動修正高把握錯字（選用）
+                  <small>
+                    {correctable(opt) ? "依原頁字形判斷，另存校正版，原檔不變" : "僅支援中文，需先開啟多輪校對報告"}
+                  </small>
+                </span>
+                <input
+                  type="checkbox"
+                  disabled={!correctable(opt)}
+                  checked={opt.autoCorrect}
+                  onChange={(e) => set({ autoCorrect: e.target.checked })}
+                />
+              </label>
+              {opt.autoCorrect && (
+                <small className="warn">
+                  仍可能改錯，請逐處對照原頁。校正版 corrected.epub 與紀錄 corrections.json 會放在原檔旁。更換 PDF 後需重新勾選。
+                </small>
+              )}
               <label>
                 校對模型與加速
                 <select value={opt.acceleration} onChange={(e) => {
@@ -805,9 +883,27 @@ function App() {
                     <span>{seconds} 秒</span>
                   </div>
                   <p title={result.file}>
+                    {correction?.file && "原檔 "}
                     {nameOf(result.file)}
-                    {result.review !== null && " · " + result.review + " 處待比對"}
+                    {result.review !== null && " · " + remaining(result.review, correction) + " 處待比對"}
                   </p>
+                  {correction && (correction.file || !correction.error) && (
+                    <div className="stat copy">
+                      <span title={correction.file ?? undefined}>{summarizeCorrection(correction)}</span>
+                      {correction.file && (
+                        <button
+                          className="subtle"
+                          onClick={() => invoke("open_corrected").catch((e) => setMessage(explain(e)))}
+                        >
+                          <BookOpen size={14} />
+                          開啟校正版
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {correction?.error && (
+                    <p className="warn">自動修正未完成，原檔不受影響。{correction.error}</p>
+                  )}
                   {(result.warning || !result.structural || !result.textOk) && (
                     <p className="warn">
                       {result.warning ||

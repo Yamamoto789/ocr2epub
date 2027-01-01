@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     io::BufReader,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex},
 };
@@ -20,8 +20,56 @@ struct Desk {
     runner: Runner,
     home: PathBuf,
     folder: Arc<Mutex<PathBuf>>,
-    last_output: Arc<Mutex<Option<PathBuf>>>,
+    last_output: Arc<Mutex<Option<Output>>>,
     smoke: bool,
+}
+
+/// Paths of the latest conversion. Commands open only these and never take one from the interface.
+#[derive(Clone)]
+struct Output {
+    folder: PathBuf,
+    /// The separate copy with automatic corrections, if the engine produced a valid one.
+    corrected: Option<PathBuf>,
+}
+
+/// Fixed name beside the original book.
+const CORRECTED: &str = "corrected.epub";
+
+/// A link could lead outside the output folder, so only the file itself counts.
+fn is_regular(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|data| data.is_file())
+}
+
+/// Check the reported paths before any command may use them. The original book is complete
+/// without the corrected copy, so a problem with the copy is reported instead of failing.
+fn accept(result: &mut Value, parent: &Path) -> Result<Output, String> {
+    let folder = PathBuf::from(result["folder"].as_str().ok_or("找不到輸出資料夾")?);
+    if folder.parent() != Some(parent) || folder.file_name().is_none() || !folder.is_dir() {
+        return Err("輸出資料夾無效".into());
+    }
+    let path = |value: &Value| value.as_str().map(PathBuf::from);
+    let copy = folder.join(CORRECTED);
+    // A book titled "Corrected" has the same name on file systems that ignore case.
+    let separate = path(&result["file"])
+        .as_deref()
+        .and_then(Path::file_name)
+        .is_some_and(|name| !name.eq_ignore_ascii_case(CORRECTED));
+    let correction = &result["correction"];
+    let reported = path(&correction["file"]);
+    let claimed = !correction["file"].is_null() || correction["applied"].as_u64() > Some(0);
+    let valid = separate && reported.as_ref() == Some(&copy) && is_regular(&copy);
+    if claimed && !valid {
+        let correction = &mut result["correction"];
+        correction["file"] = Value::Null;
+        correction["applied"] = json!(0);
+        if correction["error"].is_null() {
+            correction["error"] = json!("校正版檔案無效，沒有套用任何修正。");
+        }
+    }
+    Ok(Output {
+        folder,
+        corrected: valid.then_some(copy),
+    })
 }
 
 impl Desk {
@@ -133,6 +181,8 @@ struct Options {
     pages: String,
     force: bool,
     proof: bool,
+    #[serde(default, rename = "autoCorrect")]
+    auto_correct: bool,
     #[serde(default)]
     workers: u8,
     #[serde(default)]
@@ -145,6 +195,18 @@ struct Options {
 
 fn single() -> u8 {
     1
+}
+
+impl Options {
+    /// Apply the rules of the interface again, so the engine never depends on it.
+    fn check(self) -> Result<Self, String> {
+        let chinese = matches!(self.language.as_str(), "zh-Hant" | "zh-Hans");
+        Ok(Self {
+            auto_correct: self.auto_correct && self.proof && chinese,
+            visual: self.visual.check(self.proof)?,
+            ..self
+        })
+    }
 }
 
 #[tauri::command]
@@ -164,23 +226,17 @@ async fn convert(
     progress: Channel<Value>,
     desk: State<'_, Desk>,
 ) -> Reply {
-    let options = Options {
-        visual: options.visual.check(options.proof)?,
-        ..options
-    };
+    let options = options.check()?;
     let desk = desk.inner().clone();
     let folder = desk.folder.lock().unwrap().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let result = desk.run(
+        let mut result = desk.run(
             json!({"action":"convert","path":path,"options":options,
             "folder":folder,"cache":desk.home.join("cache")}),
             Some(progress),
         )?;
-        let job = PathBuf::from(result["folder"].as_str().ok_or("找不到輸出資料夾")?);
-        if job.parent() != Some(folder.as_path()) || !job.is_dir() {
-            return Err("輸出資料夾無效".into());
-        }
-        *desk.last_output.lock().unwrap() = Some(job);
+        let output = accept(&mut result, &folder)?;
+        *desk.last_output.lock().unwrap() = Some(output);
         Ok(result)
     })
     .await
@@ -203,6 +259,8 @@ struct Difference {
     options: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     visual: Option<Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    glyph: Option<Glyph>,
 }
 
 impl Difference {
@@ -242,6 +300,25 @@ enum Verdict {
     New,
 }
 
+/// Comparison of the scanned character with the printed shapes of both readings.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Glyph {
+    status: GlyphStatus,
+    reason: String,
+    /// Similarity from 0 to 1, not a probability of being correct.
+    original_score: Option<f64>,
+    candidate_score: Option<f64>,
+}
+
+#[derive(PartialEq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum GlyphStatus {
+    /// Changed in the corrected copy only.
+    Applied,
+    Review,
+}
+
 #[derive(Deserialize, serde::Serialize)]
 struct Prediction {
     top: Option<String>,
@@ -253,28 +330,63 @@ struct Report {
     issues: Vec<Difference>,
 }
 
+fn load_differences(output: &Output) -> Result<Vec<Difference>, String> {
+    let file = std::fs::File::open(output.folder.join("proof/proof.json")).map_err(err)?;
+    let mut report: Report = serde_json::from_reader(BufReader::new(file)).map_err(err)?;
+    if output.corrected.is_none() {
+        // Never call a place corrected when there is no copy that contains the correction.
+        for glyph in report.issues.iter_mut().filter_map(|i| i.glyph.as_mut()) {
+            if glyph.status == GlyphStatus::Applied {
+                glyph.status = GlyphStatus::Review;
+                glyph.reason = "沒有可用的校正版，這處仍是原文".into();
+            }
+        }
+    }
+    // Preserve reading order within each group. Keep the on-disk offsets in page order.
+    report.issues.sort_by_key(Difference::priority);
+    Ok(report.issues)
+}
+
 #[tauri::command]
 async fn differences(desk: State<'_, Desk>) -> Result<Vec<Difference>, String> {
-    let folder = desk
+    let output = desk
         .last_output
         .lock()
         .unwrap()
         .clone()
         .ok_or("尚未產生檔案")?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let file = std::fs::File::open(folder.join("proof/proof.json")).map_err(err)?;
-        let mut report: Report = serde_json::from_reader(BufReader::new(file)).map_err(err)?;
-        // Preserve reading order within each group. Keep the on-disk offsets in page order.
-        report.issues.sort_by_key(Difference::priority);
-        Ok(report.issues)
-    })
-    .await
-    .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || load_differences(&output))
+        .await
+        .map_err(err)?
 }
 
 #[tauri::command]
 fn cancel(desk: State<'_, Desk>) -> Result<bool, String> {
     desk.runner.cancel()
+}
+
+/// Open a checked output path with the system's default application.
+fn launch(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        // Explorer splits an unquoted path at commas, and `arg` only adds quotes for spaces.
+        // Windows paths never contain quotes themselves.
+        let mut quoted = std::ffi::OsString::from("\"");
+        quoted.push(path);
+        quoted.push("\"");
+        let mut command = Command::new("explorer.exe");
+        command.raw_arg(quoted);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new("/usr/bin/open");
+        command.arg(path);
+        command
+    };
+    command.spawn().map_err(err)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -285,16 +397,26 @@ fn reveal(desk: State<'_, Desk>) -> Result<(), String> {
         .unwrap()
         .clone()
         .ok_or("尚未產生檔案")?;
-    if !output.is_dir() {
+    if !output.folder.is_dir() {
         return Err("資料夾已被移動".into());
     }
-    let opener = if cfg!(windows) {
-        "explorer.exe"
-    } else {
-        "/usr/bin/open"
-    };
-    Command::new(opener).arg(output).spawn().map_err(err)?;
-    Ok(())
+    launch(&output.folder)
+}
+
+#[tauri::command]
+fn open_corrected(desk: State<'_, Desk>) -> Result<(), String> {
+    let copy = desk
+        .last_output
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|output| output.corrected.clone())
+        .ok_or("這次轉換沒有校正版")?;
+    // The user may have moved or replaced it since the conversion.
+    if !is_regular(&copy) {
+        return Err("校正版已被移動或取代".into());
+    }
+    launch(&copy)
 }
 
 #[tauri::command]
@@ -326,6 +448,7 @@ fn main() {
             differences,
             cancel,
             reveal,
+            open_corrected,
             test_done
         ])
         .run(tauri::generate_context!())
@@ -406,5 +529,170 @@ mod tests {
         let mut extra = options;
         extra["folder"] = json!("/tmp");
         assert!(serde_json::from_value::<Options>(extra).is_err());
+    }
+    #[test]
+    fn corrections_need_a_chinese_proof_and_an_explicit_choice() {
+        let sent = |language: &str, proof: bool, choice: Option<bool>| {
+            let mut value = json!({"language":language,"engine":"tesseract","title":"test",
+                "pages":"all","force":true,"proof":proof});
+            if let Some(choice) = choice {
+                value["autoCorrect"] = json!(choice);
+            }
+            let options: Options = serde_json::from_value(value).unwrap();
+            serde_json::to_value(options.check().unwrap()).unwrap()["autoCorrect"].clone()
+        };
+        for language in ["zh-Hant", "zh-Hans"] {
+            assert_eq!(sent(language, true, Some(true)), true);
+            assert_eq!(sent(language, true, Some(false)), false);
+            assert_eq!(sent(language, true, None), false);
+            assert_eq!(sent(language, false, Some(true)), false);
+        }
+        assert_eq!(sent("en", true, Some(true)), false);
+    }
+
+    /// A conversion result in a new folder. `book` names the original.
+    fn converted(test: &str, book: &str) -> (PathBuf, PathBuf, Value) {
+        let parent = std::env::temp_dir().join(format!("correction-{test}-{}", std::process::id()));
+        let job = parent.join("書,名-1");
+        std::fs::create_dir_all(job.join("proof")).unwrap();
+        std::fs::write(job.join(book), "original").unwrap();
+        let result = json!({"folder":job,"file":job.join(book),"review":2,
+            "correction":{"checked":5,"applied":1,"file":job.join(CORRECTED)}});
+        (parent, job, result)
+    }
+
+    #[test]
+    fn only_the_fixed_copy_beside_the_original_is_accepted() {
+        let (parent, job, result) = converted("paths", "book.epub");
+        let copy = job.join(CORRECTED);
+        let refuse = |change: &dyn Fn(&mut Value)| {
+            let mut result = result.clone();
+            change(&mut result);
+            let output = accept(&mut result, &parent).unwrap();
+            assert!(output.corrected.is_none() && output.folder == job);
+            assert_eq!(result["file"], json!(job.join("book.epub")));
+            let correction = &result["correction"];
+            assert!(correction["file"].is_null() && correction["applied"] == 0);
+            correction["error"].as_str().unwrap().to_owned()
+        };
+        assert!(refuse(&|_| {}).contains("無效"), "missing file");
+
+        std::fs::write(&copy, "corrected").unwrap();
+        let mut good = result.clone();
+        let output = accept(&mut good, &parent).unwrap();
+        assert_eq!(output.corrected.as_deref(), Some(copy.as_path()));
+        assert_eq!(good, result);
+
+        let elsewhere = parent.join(CORRECTED);
+        std::fs::write(&elsewhere, "other").unwrap();
+        for bad in [
+            json!(elsewhere),
+            json!(job.join("../corrected.epub")),
+            json!(job.join("book.epub")),
+            json!(CORRECTED),
+            json!(""),
+            json!(7),
+            Value::Null,
+        ] {
+            refuse(&|result| result["correction"]["file"] = bad.clone());
+        }
+        // The reason given by the engine is more useful than a general one.
+        let message = refuse(&|result| {
+            result["correction"]["file"] = Value::Null;
+            result["correction"]["error"] = json!("空間不足");
+        });
+        assert_eq!(message, "空間不足");
+
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::create_dir(&copy).unwrap();
+        refuse(&|_| {});
+        std::fs::remove_dir(&copy).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&elsewhere, &copy).unwrap();
+            refuse(&|_| {});
+        }
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn the_original_is_never_offered_as_the_corrected_copy() {
+        for book in ["corrected.epub", "Corrected.epub"] {
+            let (parent, _, mut result) = converted(book, book);
+            assert!(accept(&mut result, &parent).unwrap().corrected.is_none());
+            assert!(result["correction"]["file"].is_null());
+            std::fs::remove_dir_all(parent).unwrap();
+        }
+    }
+
+    #[test]
+    fn results_without_corrections_stay_as_they_are() {
+        let (parent, job, mut result) = converted("none", "book.epub");
+        for correction in [
+            None,
+            Some(json!({"checked":5,"applied":0,"file":null})),
+            Some(json!({"checked":0,"applied":0,"file":null,"error":"無法讀取字型"})),
+        ] {
+            result.as_object_mut().unwrap().remove("correction");
+            if let Some(correction) = correction {
+                result["correction"] = correction;
+            }
+            let before = result.clone();
+            assert!(accept(&mut result, &parent).unwrap().corrected.is_none());
+            assert_eq!(result, before);
+        }
+        assert!(accept(&mut result, &job).is_err());
+        result["folder"] = json!(parent.join(".."));
+        assert!(accept(&mut result, &parent).is_err());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn places_are_only_called_corrected_when_the_copy_exists() {
+        let (parent, job, _) = converted("report", "book.epub");
+        let row = |glyph: Value| {
+            let mut row = json!({"page":1,"before":"","original":"未","after":"","candidate":"末",
+                "category":"single","lm":null,"options":{"tesseract":"末"}});
+            if !glyph.is_null() {
+                row["glyph"] = glyph;
+            }
+            row
+        };
+        let applied = json!({"status":"applied","reason":"字形相符","originalScore":0.41,"candidateScore":0.93});
+        let review = json!({"status":"review","reason":"差距不足","originalScore":null,"candidateScore":0.5});
+        let report = |rows: Vec<Value>| {
+            let file = job.join("proof/proof.json");
+            std::fs::write(file, json!({"issues":rows}).to_string()).unwrap();
+        };
+        let load = |corrected: Option<PathBuf>| {
+            load_differences(&Output {
+                folder: job.clone(),
+                corrected,
+            })
+            .map(|items| serde_json::to_value(items).unwrap())
+        };
+        report(vec![
+            row(applied.clone()),
+            row(review.clone()),
+            row(Value::Null),
+        ]);
+
+        let items = load(Some(job.join(CORRECTED))).unwrap();
+        assert_eq!(items[0]["glyph"], applied);
+        assert_eq!(items[1]["glyph"], review);
+        assert!(items[2].get("glyph").is_none());
+
+        let items = load(None).unwrap();
+        assert_eq!(items[0]["glyph"]["status"], "review");
+        assert!(items[0]["glyph"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("原文"));
+        assert_eq!(items[0]["glyph"]["candidateScore"], 0.93);
+        assert_eq!(items[1]["glyph"], review);
+
+        report(vec![row(json!({"status":"maybe","reason":""}))]);
+        assert!(load(None).is_err());
+        std::fs::remove_dir_all(parent).unwrap();
     }
 }

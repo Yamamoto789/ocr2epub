@@ -163,8 +163,10 @@ impl Runner {
             match self.call(&request, notify) {
                 Ok(summary) => {
                     result["review"] = summary["review"].clone();
-                    if summary["visual"].is_object() {
-                        result["visual"] = summary["visual"].clone();
+                    for key in ["visual", "correction"] {
+                        if summary[key].is_object() {
+                            result[key] = summary[key].clone();
+                        }
                     }
                 }
                 Err(e) => result["warning"] = json!(format!("已輸出 EPUB。額外校對未完成。{e}")),
@@ -429,6 +431,66 @@ esac
         assert_eq!(requests.lines().count(), 1);
         fs::remove_file(worker).unwrap();
         fs::remove_dir(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn corrections_are_reported_by_both_ways_of_finishing() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let home = std::env::temp_dir().join(format!("correction-test-{}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let worker = home.join("stub");
+        // The engine only corrects together with the comparison, never in a deferred conversion.
+        fs::write(
+            &worker,
+            r#"#!/bin/sh
+request=$(cat)
+printf '%s\n' "$request" >> requests
+correction=
+case "$request" in
+  *'"autoCorrect":true'*) correction=',"correction":{"checked":9,"applied":2,"file":"/job/corrected.epub"}' ;;
+esac
+case "$request" in
+  *'"action":"finish"'*)
+    echo 'OCR2EPUB:{"kind":"progress","stage":"glyph","current":1,"total":9}'
+    echo 'OCR2EPUB:{"kind":"result","review":3'"$correction"'}' ;;
+  *'"deferProof":true'*) echo 'OCR2EPUB:{"kind":"result","file":"/job/book.epub","pages":2,"pdfHash":"digest"}' ;;
+  *'"action":"convert"'*)
+    echo 'OCR2EPUB:{"kind":"progress","stage":"glyph","current":1,"total":9}'
+    echo 'OCR2EPUB:{"kind":"result","file":"/job/book.epub","review":3'"$correction"'}' ;;
+  *) echo 'OCR2EPUB:{"kind":"result"}' ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+        let desk = Runner::new(worker);
+        for workers in [1, 2] {
+            for chosen in [true, false] {
+                let stages = Mutex::new(vec![]);
+                let result = desk
+                    .run(
+                        json!({"action":"convert","options":{"engine":"tesseract",
+                            "language":"zh-Hant","force":true,"proof":true,
+                            "workers":workers,"autoCorrect":chosen}}),
+                        &|event| stages.lock().unwrap().push(event["stage"].clone()),
+                    )
+                    .unwrap();
+                assert!(stages.into_inner().unwrap().contains(&json!("glyph")));
+                assert_eq!(result["file"], "/job/book.epub");
+                assert_eq!(result["review"], 3);
+                let expected = json!({"checked":9,"applied":2,"file":"/job/corrected.epub"});
+                assert_eq!(result.get("correction"), chosen.then_some(&expected));
+                // Every worker has to know, because positions are recorded while reading pages.
+                let log = home.join("requests");
+                for request in fs::read_to_string(&log).unwrap().lines() {
+                    let request: Value = serde_json::from_str(request).unwrap();
+                    assert_eq!(request["options"]["autoCorrect"], chosen);
+                }
+                fs::remove_file(log).unwrap();
+            }
+        }
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

@@ -64,6 +64,22 @@ impl Tess {
             Ok(tess)
         }
     }
+    // GetBoxText uses bottom-left coordinates in the exact raster passed to read.
+    fn boxes(&self) -> Result<String> {
+        unsafe {
+            let free = self
+                .lib
+                .get::<unsafe extern "C" fn(*mut i8)>(b"TessDeleteText")?;
+            let boxes = self
+                .lib
+                .get::<unsafe extern "C" fn(Handle, i32) -> *mut i8>(b"TessBaseAPIGetBoxText")?;
+            let ptr = boxes(self.api, 0);
+            ensure!(!ptr.is_null(), "缺少逐字框");
+            let text = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            free(ptr);
+            Ok(text)
+        }
+    }
     fn read(&self, img: &image::GrayImage, dpi: u32, psm: i32) -> Result<Reading> {
         let (w, h) = (img.width() as i32, img.height() as i32);
         unsafe {
@@ -165,6 +181,7 @@ pub struct Scanner<'a> {
     pub hash: &'a str,
     tess: Option<(String, Tess)>,
     pub hits: usize,
+    pub capture_boxes: bool,
 }
 impl<'a> Scanner<'a> {
     pub fn new(
@@ -182,7 +199,41 @@ impl<'a> Scanner<'a> {
             hash,
             tess: None,
             hits: 0,
+            capture_boxes: false,
         }
+    }
+    fn box_path(&self, n: usize) -> std::path::PathBuf {
+        self.cache
+            .join("native-v1")
+            .join(self.hash)
+            .join(format!("{}-detail-{n}.boxes", self.lang))
+    }
+    fn save_boxes(&self, n: usize, boxes: &str) -> Result<()> {
+        let path = self.box_path(n);
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        let digest = crate::hash(&serde_json::to_vec(&(self.hash, self.lang, n, boxes))?);
+        serde_json::to_writer(&mut tmp, &(digest, boxes))?;
+        tmp.persist(path)?;
+        Ok(())
+    }
+    pub fn glyph_page(&mut self, n: usize) -> Result<(image::GrayImage, String)> {
+        let img = self.doc.gray(n, 400)?;
+        if let Some((digest, boxes)) = fs::read(self.box_path(n))
+            .ok()
+            .and_then(|v| serde_json::from_slice::<(String, String)>(&v).ok())
+        {
+            if digest == crate::hash(&serde_json::to_vec(&(self.hash, self.lang, n, &boxes))?) {
+                return Ok((img, boxes));
+            }
+        }
+        // Older caches only have text. Re-run just this page on demand.
+        let tess = Tess::new(self.root, self.lang, "detail")?;
+        tess.read(&img, 400, 6)?;
+        let boxes = tess.boxes()?;
+        let _ = self.save_boxes(n, &boxes);
+        Ok((img, boxes))
     }
     pub fn read(&mut self, n: usize, stage: &str) -> Result<Reading> {
         let dpi = match stage {
@@ -213,11 +264,17 @@ impl<'a> Scanner<'a> {
             }
             let tess = &self.tess.as_ref().unwrap().1;
             let first = tess.read(&img, dpi, if stage == "detail" { 6 } else { 3 })?;
-            if first.text.is_empty() {
+            let result = if first.text.is_empty() {
                 tess.read(&img, dpi, 11)?
             } else {
                 first
+            };
+            if self.capture_boxes && stage == "detail" {
+                if let Ok(boxes) = tess.boxes() {
+                    let _ = self.save_boxes(n, &boxes);
+                }
             }
+            result
         };
         fs::create_dir_all(&dir)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;

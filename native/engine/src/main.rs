@@ -1,5 +1,6 @@
 mod bert;
 mod book;
+mod glyph;
 mod ocr;
 mod pdf;
 mod proof;
@@ -144,15 +145,28 @@ fn finish(
         &scans,
         &mut report,
     );
+    let plan = scanner
+        .capture_boxes
+        .then(|| glyph::inspect(scanner, base, &mut report));
     // Validate the files again after long-running inference, before publishing offsets.
     let final_hash = hash(&fs::read(field(r, "path")?)?);
     verify(r, &final_hash)?;
     let count = report["issues"].as_array().context("缺少校對結果")?.len();
     fs::create_dir_all(dir.join("proof"))?;
     let mut f = tempfile::NamedTempFile::new_in(dir)?;
+    if let Some(plan) = plan {
+        ensure!(
+            !dir.join("proof/proof.json").try_exists()?,
+            "校對結果已存在"
+        );
+        report["summary"]["correction"] = glyph::publish(r, scanner, dir, base, &mut report, plan);
+    }
     serde_json::to_writer(&mut f, &report)?;
     f.persist_noclobber(dir.join("proof/proof.json"))?;
     let mut result = json!({"review":count});
+    if let Some(summary) = report["summary"].get("correction") {
+        result["correction"] = summary.clone();
+    }
     if let Some(summary) = report["summary"].get("visual") {
         result["visual"] = summary.clone();
     }
@@ -197,6 +211,7 @@ fn run(mut r: Value, root: &Path) -> Result<Value> {
     ensure!(!proof || pages.len() == doc.count, "多輪校對需要完整書籍");
     let cache = PathBuf::from(field(&r, "cache")?);
     let mut scanner = ocr::Scanner::new(&doc, root, &cache, lang, &pdf_hash);
+    scanner.capture_boxes = proof && o["autoCorrect"] == true && lang != "en";
     if action == "finish" {
         ensure!(proof, "未開啟校對");
         let (dir, base) = verify(&r, &pdf_hash)?;
@@ -248,7 +263,11 @@ fn run(mut r: Value, root: &Path) -> Result<Value> {
         .prefix(&format!("{name}-"))
         .tempdir_in(folder)?
         .keep();
-    let file = dir.join(format!("{name}.epub"));
+    let file = if scanner.capture_boxes && name.eq_ignore_ascii_case("corrected") {
+        dir.join(format!("{name}-original.epub"))
+    } else {
+        dir.join(format!("{name}.epub"))
+    };
     let mut base = vec![];
     let mut confidence = BTreeMap::new();
     let mut images = vec![];
