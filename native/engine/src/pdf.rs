@@ -107,6 +107,16 @@ impl Pdf {
     }
     // A private BGRA surface lets PDFium render directly into a bounded Rust buffer.
     fn raster(&self, n: usize, dpi: u32) -> Result<(u32, u32, Vec<u8>)> {
+        self.region(n, dpi, None)
+    }
+
+    // Render a fresh 2x PDF tile. The 400 DPI reference grid may itself
+    // have been capped, so scale that actual grid rather than PDF points.
+    pub fn glyph_tile(&self, n: usize, bounds: [u32; 4]) -> Result<GrayImage> {
+        let (w, h, bytes) = self.region(n, 400, Some(bounds))?;
+        luma::gray(w, h, &bytes).context("局部像素數量不符")
+    }
+    fn region(&self, n: usize, dpi: u32, tile: Option<[u32; 4]>) -> Result<(u32, u32, Vec<u8>)> {
         let page = self.page(n)?;
         unsafe {
             type Dim = unsafe extern "system" fn(Handle) -> f32;
@@ -126,6 +136,26 @@ impl Pdf {
                 w > 0 && h > 0 && w <= 6401 && h <= 6401 && w * h <= 32_000_000,
                 "頁面尺寸過大"
             );
+            let (left, top, pw, ph, w, h) = if let Some([x, y, a, b]) = tile {
+                ensure!(
+                    (12..=256).contains(&a)
+                        && (12..=256).contains(&b)
+                        && x.checked_add(a).is_some_and(|r| r <= w as u32)
+                        && y.checked_add(b).is_some_and(|r| r <= h as u32),
+                    "無效局部字框"
+                );
+                let pad = (a.max(b) / 10).clamp(2, 12) as i32;
+                (
+                    (pad - x as i32) * 2,
+                    (pad - y as i32) * 2,
+                    w * 2,
+                    h * 2,
+                    (a as i32 + 2 * pad) * 2,
+                    (b as i32 + 2 * pad) * 2,
+                )
+            } else {
+                (0, 0, w, h, w, h)
+            };
             let mut pixels = vec![255u8; (w * h * 4) as usize];
             let close = bind!(self.lib, FPDFBitmap_Destroy, Close);
             let b = bind!(
@@ -139,7 +169,7 @@ impl Pdf {
                 self.lib,
                 FPDF_RenderPageBitmap,
                 unsafe extern "system" fn(Handle, Handle, i32, i32, i32, i32, i32, i32)
-            )(bitmap.0, page.0, 0, 0, w, h, 0, 1);
+            )(bitmap.0, page.0, left, top, pw, ph, 0, 1);
             drop(bitmap);
             Ok((w as u32, h as u32, pixels))
         }
@@ -158,4 +188,31 @@ impl Pdf {
         let (w, h, pixels) = self.raster(n, dpi)?;
         luma::gray(w, h, &pixels).context("像素數量不符")
     }
+}
+
+#[test]
+#[ignore = "needs the packaged PDFium library"]
+fn local_render_uses_the_full_page_grid_and_checks_edges() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::var_os("OCR2EPUB_TEST_RESOURCES").unwrap());
+    let dir = tempfile::tempdir()?;
+    let src = crate::sample(dir.path())?;
+    let pdf = Pdf::open(&root, std::fs::read(src["path"].as_str().unwrap())?)?;
+    // Sample page's first word is near (167, 222) at 400 DPI.
+    let ink = pdf.glyph_tile(1, [165, 138, 85, 95])?;
+    assert_eq!(ink.dimensions(), (206, 226));
+    assert!(ink.as_raw().iter().filter(|&&p| p < 100).count() > 100);
+    assert!(pdf
+        .glyph_tile(1, [0, 0, 80, 90])?
+        .as_raw()
+        .iter()
+        .all(|&p| p == 255));
+    for b in [
+        [0, 0, 0, 55],
+        [0, 0, 512, 68],
+        [u32::MAX, 10, 40, 40],
+        [25, 1900, 36, 72],
+    ] {
+        assert!(pdf.glyph_tile(1, b).is_err());
+    }
+    Ok(())
 }

@@ -107,3 +107,14 @@ python3 -B native/benchmark/pages.py /path/to/ocr2epub-engine /path/to/pages.jso
 `pages.py` 不指定 `--select` 時使用全部頁面，輸入是轉換後的頁碼及文字陣列。測速在本機執行，不輸出文字。`--modes` 預設 `auto,tiny4,tiny6`。每輪輪替各模式的次序，各自開啟新程序，固定批次 1，不讀寫評分快取。`seconds` 只計算頁面評分，`wall_seconds` 包含程序啟動和載入模型。兩者均不含產生 OCR 讀法與 EPUB 輸出。
 
 預設只傳正文，`hybrid` 會執行 6 層初篩和 12 層抽查。可加上 `--readings /path/to/readings.json` 一併量測讀法對齊及爭議複查。JSON 物件以頁碼字串為鍵，各頁依序放入 Vision 288、Tesseract 300、Tesseract 400 和 Vision 360 的四段文字，例如 `{"1":["甲乙","甲乙","甲丙","甲乙"]}`。請將真實書頁輸入保留在本機。`with_readings` 標記是否提供讀法，`review` 列出複查與抽查次數。
+
+## 固定原頁標註
+
+`transcripts.py` 衡量實際輸出，與模型建議測試分開。用人工核過的原頁文字建立本機 JSON。取同一次轉換的 `textHash`，在 `spans` 逐筆記錄頁碼 `page`、原文 Unicode 字元起點 `start`（從 0 開始）、不含結尾的 `end` 及標準文字 `gold`。例如原文只有「天氣晴期」，可把末字標為 `{"page":1,"start":3,"end":4,"gold":"朗"}`。使用 `pages.json` 的原始位置，含換行與空白，禁止區間重疊。私人書稿與答案留在倉庫之外。
+
+```sh
+python3 -B native/benchmark/transcripts.py OUTPUT_DIR REFERENCE.json
+python3 -B -m unittest discover -s native/benchmark
+```
+
+先看掃描頁抄寫，再固定原文區間，評估校正版時不得重選區間。程式核對文字雜湊和逐字修改紀錄，對每段分別去除空白，保留標點與繁簡差異。字元錯誤率為各段 Levenshtein 距離總和除以標準字元總數。只有單一字元對單一字元的標註才計入誤改率與漏改率。誤改率分母為這些位置上實際採用的修改數，漏改率分母為這些位置原先的錯字數，分母為零時回傳 null。outOfScopeEdits 顯示落在所有標註區間以外的修改數。若挑選校對候選再標註，結果只代表這些候選。需另外抽取未用於調整的連續段落，才可評估一般文字。

@@ -116,25 +116,31 @@ impl Tess {
 }
 
 #[cfg(target_os = "macos")]
-fn vision(img: &image::GrayImage, lang: &str) -> Result<Reading> {
+type Line = (String, f64, f64, f64, f64, f64);
+#[cfg(target_os = "macos")]
+fn vision_data(img: &image::GrayImage, lang: &str, boxes: bool) -> Result<Vec<Line>> {
     extern "C" {
-        fn vision_read(data: *const u8, w: i32, h: i32, lang: *const i8) -> *mut i8;
+        fn vision_read(data: *const u8, w: i32, h: i32, lang: *const i8, boxes: i32) -> *mut i8;
         fn free(ptr: *mut c_void);
     }
     let lang = CString::new(lang)?;
-    type Line = (String, f64, f64, f64, f64, f64);
-    let mut lines: Vec<Line> = unsafe {
+    unsafe {
         let ptr = vision_read(
             img.as_ptr(),
             img.width() as i32,
             img.height() as i32,
             lang.as_ptr(),
+            boxes.into(),
         );
         ensure!(!ptr.is_null(), "Apple Vision 辨識失敗");
         let bytes = CStr::from_ptr(ptr).to_bytes().to_vec();
         free(ptr.cast());
-        serde_json::from_slice(&bytes)?
-    };
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+#[cfg(target_os = "macos")]
+fn vision(img: &image::GrayImage, lang: &str) -> Result<Reading> {
+    let mut lines = vision_data(img, lang, false)?;
     lines.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.1.total_cmp(&b.1)));
     let confidence =
         (lines.iter().map(|l| l.5).sum::<f64>() * 100. / lines.len().max(1) as f64) as i32;
@@ -235,6 +241,73 @@ impl<'a> Scanner<'a> {
         let _ = self.save_boxes(n, &boxes);
         Ok((img, boxes))
     }
+    pub fn alternate_boxes(&self, n: usize, img: &image::GrayImage, apple: bool) -> Result<String> {
+        let mode = if apple { "vision" } else { "layout" };
+        let key = format!(
+            "glyph-v1-{}-{}-{mode}-{n}-{}x{}",
+            self.hash,
+            self.lang,
+            img.width(),
+            img.height()
+        );
+        let path = self
+            .box_path(n)
+            .with_file_name(format!("{}-glyph-v1-{mode}-{n}.boxes", self.lang));
+        let checksum = |data: &str| crate::hash(&serde_json::to_vec(&(&key, data)).unwrap());
+        if let Some((hash, boxes)) = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<(String, String)>(&bytes).ok())
+        {
+            if !boxes.is_empty() && hash == checksum(&boxes) {
+                return Ok(boxes);
+            }
+        }
+        let boxes = self.recognize_boxes(img, apple)?;
+        if !boxes.is_empty() {
+            // A damaged or read-only cache must not disable glyph comparison.
+            if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(path.parent().unwrap()) {
+                if serde_json::to_writer(&mut tmp, &(checksum(&boxes), &boxes)).is_ok() {
+                    let _ = tmp.persist(path);
+                }
+            }
+        }
+        Ok(boxes)
+    }
+    fn recognize_boxes(&self, img: &image::GrayImage, apple: bool) -> Result<String> {
+        if apple {
+            #[cfg(target_os = "macos")]
+            {
+                let chars = vision_data(img, self.lang, true)?;
+                let mut out = String::new();
+                for (label, x, y, w, h, _) in chars {
+                    if let Some([l, t, r, b]) = pixel_edges([x, y, w, h], img.dimensions()) {
+                        use std::fmt::Write;
+                        if label.chars().count() == 1 && !label.trim().is_empty() {
+                            writeln!(
+                                out,
+                                "{label} {l} {} {r} {} 0",
+                                img.height() - b,
+                                img.height() - t
+                            )?;
+                        }
+                    }
+                }
+                return Ok(out);
+            }
+            #[cfg(not(target_os = "macos"))]
+            anyhow::bail!("Apple Vision 僅限 macOS");
+        }
+        let tess = Tess::new(self.root, self.lang, "detail")?;
+        tess.read(img, 400, 3)?;
+        tess.boxes()
+    }
+    pub fn reread(&mut self, n: usize, bounds: [u32; 4]) -> Result<Reading> {
+        let tile = self.doc.glyph_tile(n, bounds)?;
+        if self.tess.as_ref().is_none_or(|(s, _)| s != "glyph") {
+            self.tess = Some(("glyph".into(), Tess::new(self.root, self.lang, "detail")?));
+        }
+        self.tess.as_ref().unwrap().1.read(&tile, 800, 10)
+    }
     pub fn read(&mut self, n: usize, stage: &str) -> Result<Reading> {
         let dpi = match stage {
             "vision" => 288,
@@ -290,4 +363,61 @@ impl<'a> Scanner<'a> {
         tmp.persist(path)?;
         Ok(reading)
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn pixel_edges([x, y, w, h]: [f64; 4], (width, height): (u32, u32)) -> Option<[u32; 4]> {
+    if ![x, y, w, h].iter().all(|v| v.is_finite()) || w <= 0. || h <= 0. {
+        return None;
+    }
+    let pixel = |v: f64, n: u32| (v.clamp(0., 1.) * n as f64).round() as u32;
+    let (l, t, r, b) = (
+        pixel(x, width),
+        pixel(y, height),
+        pixel(x + w, width),
+        pixel(y + h, height),
+    );
+    (l < r && t < b).then_some([l, t, r, b])
+}
+
+#[test]
+fn normalized_vision_edges_clip_before_conversion() {
+    assert_eq!(
+        pixel_edges([0.2, 0.1, 0.3, 0.9], (600, 800)),
+        Some([120, 80, 300, 800])
+    );
+    assert_eq!(
+        pixel_edges([-0.01, 0.4, 0.1, 0.1], (100, 200)),
+        Some([0, 80, 9, 100])
+    );
+    for x in [1.1, f64::NAN, f64::INFINITY] {
+        assert_eq!(pixel_edges([x, 0.1, 0.1, 0.2], (10, 10)), None);
+    }
+}
+
+#[test]
+#[ignore = "requires the packaged Tesseract, language data and PDFium"]
+fn alternate_cache_recovers_from_corruption_and_does_not_replace_detail() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::var_os("OCR2EPUB_TEST_RESOURCES").unwrap());
+    let temp = tempfile::tempdir()?;
+    let sample = crate::sample(temp.path())?;
+    let bytes = fs::read(sample["path"].as_str().unwrap())?;
+    let hash = crate::hash(&bytes);
+    let pdf = Pdf::open(&root, bytes)?;
+    let mut scanner = Scanner::new(&pdf, &root, temp.path(), "en", &hash);
+    let (img, detail) = scanner.glyph_page(1)?;
+    let path = scanner
+        .box_path(1)
+        .with_file_name("en-glyph-v1-layout-1.boxes");
+    let alt = scanner.alternate_boxes(1, &img, false)?;
+    assert!(!alt.is_empty());
+    assert_eq!(alt, scanner.alternate_boxes(1, &img, false)?);
+    fs::write(&path, br#"["bad","damaged"]"#)?;
+    assert_eq!(alt, scanner.alternate_boxes(1, &img, false)?);
+    assert_eq!(
+        serde_json::from_slice::<(String, String)>(&fs::read(path)?)?.1,
+        alt
+    );
+    assert_eq!(scanner.glyph_page(1)?.1, detail);
+    Ok(())
 }

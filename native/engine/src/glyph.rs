@@ -1,5 +1,7 @@
 //! Optional local verification and a separate, auditable corrected edition.
 //! Source offsets and all existing proof/acceptance hashes refer to the original.
+mod align;
+mod anchor;
 mod library;
 mod segment;
 mod shape;
@@ -65,6 +67,35 @@ fn conflict(other: &Value, offset: usize, new: char) -> bool {
 fn decisive(original: f32, candidate: f32) -> bool {
     candidate >= 0.85 && candidate - original >= 0.08
 }
+fn review_retry(
+    glyph: &mut Value,
+    read: Option<&crate::ocr::Reading>,
+    new: char,
+    recovered: bool,
+    available: bool,
+) -> bool {
+    let token = read.and_then(|r| single_chinese(r.text.trim()));
+    let agrees = token == Some(new);
+    let confidence = read.map(|r| r.confidence);
+    let confirmed = agrees && confidence.is_some_and(|score| score >= 80);
+    let (status, note) = match token {
+        Some(ch) if confirmed => ("confirmed", format!("局部重辨識也讀為「{ch}」")),
+        Some(ch) if agrees => ("weak", format!("局部重辨識讀為「{ch}」，信心不足")),
+        Some(ch) => ("conflict", format!("局部重辨識讀為「{ch}」，保留人工覆核")),
+        None if !available => ("limit", "已達局部重辨識上限".to_owned()),
+        None if read.is_none() => ("failed", "局部重辨識失敗".to_owned()),
+        None => ("uncertain", "局部重辨識沒有可靠的單字結果".to_owned()),
+    };
+    glyph["retry"] = json!({"scale":2,"reading":token,"confidence":confidence,"agrees":agrees,"status":status,"recovered":recovered});
+    let reason = if recovered && !confirmed {
+        "新定位缺少重辨識支持"
+    } else {
+        glyph["reason"].as_str().unwrap_or_default()
+    };
+    glyph["reason"] = json!(format!("{reason}。{note}"));
+    confirmed
+}
+
 pub struct Plan {
     book: Option<Value>,
     checked: usize,
@@ -75,6 +106,7 @@ pub fn inspect(
     scanner: &mut Scanner,
     base: &Pages,
     report: &mut Value,
+    apple: bool,
     scans: Option<&BTreeMap<String, Pages>>,
 ) -> Plan {
     let issues = report["issues"].as_array_mut().expect("proof issues");
@@ -91,11 +123,13 @@ pub fn inspect(
     };
     let library = scans.map(|v| library::Library::learn(scanner, base, v, issues));
     let mut fonts = None;
+    let mut retries = 0;
     for (idx, (n, text)) in base.iter().enumerate() {
         progress("glyph", idx + 1, base.len());
         let Some(ids) = pages.get(n) else { continue };
         let chars: Vec<_> = text.chars().collect();
         let mut page = None;
+        let mut page_retries = 0;
         for &j in ids {
             let i = &issues[j];
             let Some((old, new)) = eligible(i) else {
@@ -111,24 +145,39 @@ pub fn inspect(
             }
             plan.checked += 1;
             let page = page.get_or_insert_with(|| {
-                scanner.glyph_page(*n).ok().map(|(img, raw)| {
+                // The text reader can still work without Tesseract's
+                // optional box export. Allow Vision to supply the anchor.
+                let raster = match scanner.glyph_page(*n) {
+                    Ok(pair) => Some(pair),
+                    Err(_) if apple => scanner
+                        .doc
+                        .gray(*n, 400)
+                        .ok()
+                        .map(|img| (img, String::new())),
+                    Err(_) => None,
+                };
+                raster.map(|(img, raw)| {
                     let boxes = shape::symbols(&raw, img.height());
-                    (img, boxes)
+                    anchor::Page {
+                        image: img,
+                        tess: boxes,
+                        alternate: None,
+                        apple,
+                    }
                 })
             });
             let i = &mut issues[j];
             let mut glyph = json!({"status":"review","originalScore":null,"candidateScore":null,"reason":"無法取得原頁字框"});
-            if let Some((img, boxes)) = page {
+            if let Some(page) = page {
                 glyph["reason"] = json!("上下文無法唯一定位");
-                let bounds = shape::locate(&chars, offset, boxes, new).and_then(|index| {
-                    let cell = segment::locate(img, boxes, index);
-                    glyph["segment"] = cell.report(img);
-                    if cell.bounds.is_none() {
-                        glyph["reason"] = json!("無法可靠分開相鄰筆畫，請對照原頁");
-                    }
-                    cell.bounds
-                });
-                if let Some(bounds) = bounds {
+                if let Some(location) = page.locate(&chars, offset, new, &mut glyph, |img| {
+                    scanner
+                        .alternate_boxes(*n, img, apple)
+                        .map(|raw| shape::symbols(&raw, img.height()))
+                        .unwrap_or_default()
+                }) {
+                    let bounds = location.bounds;
+                    let img = &page.image;
                     glyph["box400dpi"] = json!(bounds);
                     glyph["reason"] = json!("字框品質不足或缺少可用字型");
                     let scores = fonts
@@ -156,6 +205,26 @@ pub fn inspect(
                             }
                             glyph["book"] = evidence;
                         }
+                    }
+                    // Local OCR is a check, never a replacement for the
+                    // existing language, font and independent page gates.
+                    if location.recovered || !apply {
+                        let available = retries < 512 && page_retries < 16;
+                        let read = if available {
+                            retries += 1;
+                            page_retries += 1;
+                            scanner.reread(*n, bounds).ok()
+                        } else {
+                            None
+                        };
+                        let confirmed = review_retry(
+                            &mut glyph,
+                            read.as_ref(),
+                            new,
+                            location.recovered,
+                            available,
+                        );
+                        apply &= confirmed;
                     }
                     if apply {
                         glyph["status"] = json!("applied");
@@ -293,6 +362,34 @@ pub fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retry_requires_one_confident_matching_character() {
+        for (text, confidence, status) in [
+            ("晴", 80, "confirmed"),
+            ("晴", 79, "weak"),
+            ("晴明", 99, "uncertain"),
+            ("清", 96, "conflict"),
+        ] {
+            let mut g = json!({});
+            let r = crate::ocr::Reading {
+                text: text.into(),
+                confidence,
+            };
+            assert_eq!(
+                review_retry(&mut g, Some(&r), '晴', true, true),
+                status == "confirmed"
+            );
+            assert_eq!(g["retry"]["status"], status);
+        }
+        for available in [true, false] {
+            let mut g = json!({});
+            assert!(!review_retry(&mut g, None, '晴', true, available));
+            assert_eq!(
+                g["retry"]["status"],
+                if available { "failed" } else { "limit" }
+            );
+        }
+    }
     fn item() -> Value {
         json!({"page":1,"start":4,"end":5,"original":"期","candidate":"朗","editable":true,"category":"single","options":{"detail":"朗"},"lm":{"top":"朗","signal":"ocr_agrees","prob":0.97}})
     }

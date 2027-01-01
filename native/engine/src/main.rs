@@ -150,6 +150,7 @@ fn finish(
             scanner,
             base,
             &mut report,
+            r["options"]["engine"] == "apple-vision",
             (r["options"]["bookGlyphs"].as_bool().unwrap_or(true)).then_some(&scans),
         )
     });

@@ -2,7 +2,7 @@
 #import <Vision/Vision.h>
 #include <string.h>
 
-char *vision_read(const unsigned char *gray, int width, int height, const char *locale) {
+char *vision_read(const unsigned char *gray, int width, int height, const char *locale, int withBoxes) {
     @autoreleasepool {
         CGColorSpaceRef color = CGColorSpaceCreateDeviceGray();
         CGDataProviderRef data = CGDataProviderCreateWithData(NULL, gray, (size_t)width*height, NULL);
@@ -26,6 +26,21 @@ char *vision_read(const unsigned char *gray, int width, int height, const char *
         for (VNRecognizedTextObservation *region in request.results) {
             VNRecognizedText *best = [region topCandidates:1].firstObject;
             if (!best) continue;
+            if (withBoxes) {
+                // NSRange counts UTF-16 units. Never split surrogate pairs or
+                // combining sequences. Return page coordinates, not text offsets.
+                NSString *text = best.string;
+                [text enumerateSubstringsInRange:NSMakeRange(0, text.length)
+                    options:NSStringEnumerationByComposedCharacterSequences
+                    usingBlock:^(NSString *part, NSRange range, NSRange enclosing, BOOL *stop) {
+                        (void)enclosing; (void)stop;
+                        VNRectangleObservation *box = [best boundingBoxForRange:range error:NULL];
+                        if (!box) return;
+                        CGRect b = box.boundingBox;
+                        [lines addObject:@[part,@(b.origin.x),@(1-CGRectGetMaxY(b)),@(b.size.width),@(b.size.height),@(best.confidence)]];
+                    }];
+                continue;
+            }
             CGRect b = region.boundingBox;
             [lines addObject:@[best.string,@(b.origin.x),@(1-CGRectGetMaxY(b)),@(b.size.width),@(b.size.height),@(best.confidence)]];
         }
