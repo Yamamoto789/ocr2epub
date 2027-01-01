@@ -48,3 +48,21 @@ const one=request({...args,options:{...options,pages:'2',proof:false,force:false
 assert.deepEqual(one.embeddedPages,[2])
 assert.equal(one.pages,1)
 console.log('Native preview, selection, OCR, proof, cache repair and deferred validation passed')
+
+// Verify the installed graph, vocabulary, decoder and OCR candidate logic together.
+// One substitution, a correct control and an insertion. No labels reach the engine.
+for(const [mode,model] of [['tiny4','uer/chinese_roberta_L-4_H-512'],['tiny6','uer/chinese_roberta_L-6_H-768']]){
+  const cases=[
+    {text:'北京是中华人民共和国的首部。',offset:12,candidate:'都',gap:false},
+    {text:'北京是中华人民共和国的首都。',offset:12,candidate:'部',gap:false},
+    {text:'北京是中华人民共和的首都。',offset:9,candidate:'国',gap:true},
+  ]
+  const test=spawnSync(binary,['--benchmark'],{encoding:'utf8',input:JSON.stringify({cases}),
+    timeout:120000,env:{...process.env,PATH:'',OCR2EPUB_ACCEL:mode}})
+  assert.equal(test.status,0,test.stderr)
+  const result=JSON.parse(test.stdout)
+  assert.equal(result.backend,mode)
+  assert.equal(result.model,model)
+  assert.deepEqual(result.results,[true,false,true])
+}
+console.log('Both compact models passed the installed OCR candidate checks')

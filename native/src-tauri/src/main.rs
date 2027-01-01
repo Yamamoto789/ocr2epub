@@ -112,6 +112,8 @@ enum Acceleration {
     #[default]
     Auto,
     Hardware,
+    Tiny4,
+    Tiny6,
     #[cfg(target_os = "macos")]
     Ane,
     Cpu,
@@ -288,7 +290,7 @@ mod tests {
     fn options_disallow_custom_destinations() {
         let options = json!({"language":"en","engine":"tesseract","title":"test","pages":"all","force":false,"proof":false});
         assert!(serde_json::from_value::<Options>(options.clone()).is_ok());
-        for mode in ["auto", "cpu", "hardware", "ane", "invalid"] {
+        for mode in ["auto", "cpu", "hardware", "ane", "tiny4", "tiny6", "invalid"] {
             let mut value = options.clone();
             value["acceleration"] = json!(mode);
             assert_eq!(

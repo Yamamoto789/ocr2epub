@@ -236,7 +236,7 @@ impl Runner {
         match &request["options"]["acceleration"] {
             Value::Null => {} // CLI benchmarks may supply OCR2EPUB_ACCEL directly.
             Value::String(mode)
-                if matches!(mode.as_str(), "auto" | "cpu" | "hardware")
+                if matches!(mode.as_str(), "auto" | "cpu" | "hardware" | "tiny4" | "tiny6")
                     || (cfg!(target_os = "macos") && mode == "ane") =>
             {
                 command.env("OCR2EPUB_ACCEL", mode);

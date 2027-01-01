@@ -11,6 +11,8 @@ mod window;
 
 pub(crate) fn backend() -> &'static str {
     match std::env::var("OCR2EPUB_ACCEL").as_deref() {
+        Ok("tiny4") => "tiny4",
+        Ok("tiny6") => "tiny6",
         Ok("cpu") => "cpu",
         Ok("masked") => "masked",
         #[cfg(target_os = "macos")]
@@ -43,6 +45,40 @@ use window::Window;
 
 pub(crate) const MODEL_ID: &str = "Xenova/bert-base-chinese";
 pub(crate) const REVISION: &str = "18b8e1c8e40928dbaa1f7e7f49a4c64c94f6785b";
+pub(crate) struct Model {
+    pub id: &'static str,
+    pub revision: &'static str,
+    file: &'static str,
+    digest: &'static str,
+    pub compact: bool,
+}
+
+pub(crate) fn model(backend: &str) -> Model {
+    match backend {
+        "tiny4" => Model {
+            id: "uer/chinese_roberta_L-4_H-512",
+            revision: "f22b50972cc3cf472c6cdfdd71ca2635dfbd434c",
+            file: "uer4/model.onnx",
+            digest: "6bb2054aaf4b8f5fa45da562a356f03047ca02f51686be4061b80d52078e61d8",
+            compact: true,
+        },
+        "tiny6" => Model {
+            id: "uer/chinese_roberta_L-6_H-768",
+            revision: "e6dae13fcd4eece031be29472ad85c9b7a95625c",
+            file: "uer6/model.onnx",
+            digest: "270fe5cd6a3189d76f62bfddeb525ab770fd14f3bdf667c3fc9e06bc329e0e0b",
+            compact: true,
+        },
+        _ => Model {
+            id: MODEL_ID,
+            revision: REVISION,
+            file: "bert-base-chinese/model_quantized.onnx",
+            digest: "918f5023c235d9667f543c81fe00f6a324c5c41b8c5e335db2ce7ed6e249b739",
+            compact: false,
+        },
+    }
+}
+
 /// Version of the scoring method, part of every cache folder name.
 pub(crate) const SCHEMA: u32 = 2;
 /// Each row adds up to about 16 MB of raw logits, plus the model's own buffers.
@@ -161,13 +197,13 @@ fn round(value: f64, digits: usize) -> f64 {
         .expect("a formatted number")
 }
 
-struct ChineseBert {
+pub(crate) struct ChineseBert {
     vocabulary: Vocabulary,
     network: Box<dyn Network>,
 }
 
 impl ChineseBert {
-    fn open(resources: &Path) -> Result<Self> {
+    pub(crate) fn open(resources: &Path) -> Result<Self> {
         let network = onnx::Session::open(resources)?;
         Ok(Self {
             vocabulary: Vocabulary::read(&resources.join(onnx::VOCABULARY_FILE))?,
@@ -176,8 +212,26 @@ impl ChineseBert {
     }
 
     /// Score an OCR-proposed insertion conditional on there being a gap.
-    fn predict_gap(&mut self, text: &[char], offset: usize) -> Result<Gap> {
-        ensure!(offset <= text.len(), "Gap outside the page");
+    pub(crate) fn predict_gap(&mut self, text: &[char], offset: usize) -> Result<Gap> {
+        let score = self.predict_site(text, offset, offset)?;
+        Ok(Gap {
+            offset,
+            top: score.top,
+            prob: score.prob,
+        })
+    }
+
+    /// Mask exactly one OCR dispute. The original character is excluded from context.
+    pub(crate) fn predict_site(
+        &mut self,
+        text: &[char],
+        offset: usize,
+        end: usize,
+    ) -> Result<Score> {
+        ensure!(
+            offset <= end && end <= text.len() && end - offset <= 1,
+            "Invalid OCR site"
+        );
         let vocabulary = &self.vocabulary;
         let encode = |part: &[char]| -> Vec<i64> {
             let visible = part.iter().filter(|c| !is_space(**c));
@@ -187,7 +241,7 @@ impl ChineseBert {
         ids.extend(encode(&text[offset.saturating_sub(GAP_CONTEXT)..offset]));
         let column = ids.len();
         ids.push(vocabulary.mask);
-        ids.extend(encode(&text[offset..text.len().min(offset + GAP_CONTEXT)]));
+        ids.extend(encode(&text[end..text.len().min(end + GAP_CONTEXT)]));
         ids.push(vocabulary.end);
 
         let width = ids.len();
@@ -195,7 +249,18 @@ impl ChineseBert {
         self.network
             .infer(ids, width, &[(0, column)], &mut |logits| {
                 let (top, prob) = vocabulary.best(logits)?;
-                found = Some(Gap {
+                let gap = if offset == end {
+                    0.0
+                } else {
+                    let id = vocabulary.id(text[offset]);
+                    if id == vocabulary.unknown {
+                        0.0
+                    } else {
+                        round(f64::from(logits[top] - logits[id as usize]), 3)
+                    }
+                };
+                found = Some(Score {
+                    gap,
                     offset,
                     prob,
                     top: vocabulary.tokens[top].clone(),
@@ -206,8 +271,7 @@ impl ChineseBert {
     }
 
     /// Score every Chinese character of a page without any cache.
-    #[cfg(test)]
-    fn predict(&mut self, text: &[char], batch: usize) -> Result<Vec<Score>> {
+    pub(crate) fn predict(&mut self, text: &[char], batch: usize) -> Result<Vec<Score>> {
         let mut scores = vec![];
         for window in window::split(text) {
             scores.extend(self.predict_window(&window, batch)?);
@@ -309,7 +373,8 @@ impl<'a> Scorer<'a> {
             name if fused_attention() => format!("{name}-v2-"),
             name => format!("{name}-v1-"),
         };
-        let folder = cache.join(format!("bert-{SCHEMA}-{platform}{mode}{REVISION}-{book}"));
+        let revision = model(backend()).revision;
+        let folder = cache.join(format!("bert-{SCHEMA}-{platform}{mode}{revision}-{book}"));
         cache::create_folder(&folder)?;
         Ok(Self {
             folder,
@@ -388,6 +453,45 @@ impl<'a> Scorer<'a> {
         // A cache that cannot be written at all is reported by the page entry.
         let _ = window.write(&path, &key, &scores);
         Ok(scores)
+    }
+
+    /// One-character rescoring uses the printed character for the logit margin.
+    /// It must not reuse an insertion score, even at the same page offset.
+    pub(crate) fn site(&mut self, text: &[char], start: usize, end: usize) -> Result<Score> {
+        ensure!(
+            start <= end && end <= text.len() && end - start <= 1,
+            "Invalid OCR site"
+        );
+        let low = start.saturating_sub(GAP_CONTEXT);
+        let high = (end + GAP_CONTEXT).min(text.len());
+        let key = sha256(&serde_json::to_string(&(
+            "site-v1",
+            &self.method,
+            start - low,
+            end - low,
+            &text[low..high],
+        ))?);
+        let path = self
+            .windows
+            .join("sites")
+            .join(&key[..2])
+            .join(format!("{key}.json"));
+        if let Some(scores) = cache::read(&path, &key, 1) {
+            if let [score] = scores.as_slice() {
+                return Ok(Score {
+                    offset: start,
+                    ..score.clone()
+                });
+            }
+        }
+        let mut score = self.model()?.predict_site(text, start, end)?;
+        score.offset = 0;
+        // A read-only optional cache must not invalidate the proof report.
+        if cache::create_folder(path.parent().context("Missing site cache folder")?).is_ok() {
+            let _ = cache::write(&path, &key, std::slice::from_ref(&score));
+        }
+        score.offset = start;
+        Ok(score)
     }
 
     /// Store scores as if the model had produced them.
@@ -804,6 +908,27 @@ mod tests {
                 classify(original, &score(top, prob, gap), &options),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn local_scores_are_isolated_and_reusable() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, shapes) = fake(false);
+        let mut s =
+            Scorer::with_loader(dir.path(), "a", 1, || panic!("unexpected reload")).unwrap();
+        s.model = Some(model);
+        let text = chars("甲乙丙");
+        let first = s.site(&text, 1, 2).unwrap();
+        assert_eq!(s.site(&text, 1, 2).unwrap(), first);
+        s.site(&text, 1, 1).unwrap();
+        s.site(&chars("甲丁丙"), 1, 2).unwrap();
+        assert!(s.site(&text, 1, 4).is_err());
+        assert_eq!(*shapes.borrow(), [(1, 5), (1, 6), (1, 5)]);
+        for backend in ["tiny4", "tiny6"] {
+            let key = window::method("", backend, 1);
+            assert!(key.contains(super::model(backend).revision));
+            assert!(!key.contains(REVISION));
         }
     }
 

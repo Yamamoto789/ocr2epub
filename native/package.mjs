@@ -40,6 +40,8 @@ for (const lang of ['eng','chi_tra','chi_sim']) {
 }
 for (const f of ['model_quantized.onnx','vocab.txt'])
   copy(join(here,'../.models/bert-base-chinese',f),join(engine,'bert-base-chinese',f))
+for (const family of ['uer4','uer6'])
+  copy(join(here,'../.models',family,'model.onnx'),join(engine,family,'model.onnx'))
 const worker = join(engine,'ocr2epub-engine'+(mac?'':'.exe'))
 copy(enginePath,worker)
 const files=mac ? ['libpdfium.dylib','libonnxruntime.dylib'] :

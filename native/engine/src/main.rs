@@ -312,18 +312,26 @@ fn run(mut r: Value, root: &Path) -> Result<Value> {
     }
     Ok(result)
 }
-fn execute() -> Result<Value> {
+fn execute(benchmark: bool) -> Result<Value> {
     let exe = std::env::current_exe()?;
-    run(
-        serde_json::from_reader(std::io::stdin().lock())?,
-        exe.parent().context("引擎位置錯誤")?,
-    )
+    let root = exe.parent().context("引擎位置錯誤")?;
+    if benchmark {
+        return proof::benchmark(root, std::io::stdin().lock());
+    }
+    run(serde_json::from_reader(std::io::stdin().lock())?, root)
 }
 fn main() {
-    match execute() {
+    let benchmark =
+        std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--benchmark"));
+    match execute(benchmark) {
+        Ok(result) if benchmark => println!("{result}"),
         Ok(mut result) => {
             result["kind"] = json!("result");
             emit(result)
+        }
+        Err(e) if benchmark => {
+            eprintln!("{e:#}");
+            std::process::exit(1)
         }
         Err(e) => {
             emit(json!({"kind":"error","message":format!("{e:#}")}));

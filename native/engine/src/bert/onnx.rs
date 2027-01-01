@@ -11,17 +11,7 @@ use std::{
 };
 
 pub(super) const VOCABULARY_FILE: &str = "bert-base-chinese/vocab.txt";
-const MODEL_FILE: &str = "bert-base-chinese/model_quantized.onnx";
-const DIGESTS: [(&str, &str); 2] = [
-    (
-        MODEL_FILE,
-        "918f5023c235d9667f543c81fe00f6a324c5c41b8c5e335db2ce7ed6e249b739",
-    ),
-    (
-        VOCABULARY_FILE,
-        "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c",
-    ),
-];
+const VOCAB_DIGEST: &str = "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c";
 const LIBRARY: &str = if cfg!(windows) {
     "onnxruntime.dll"
 } else if cfg!(target_os = "macos") {
@@ -33,7 +23,7 @@ const LIBRARY: &str = if cfg!(windows) {
 // Cap at available parallelism and keep the prior limit for other targets.
 fn threads() -> usize {
     let max = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && super::backend() == "accelerate"
+        && matches!(super::backend(), "accelerate" | "tiny4" | "tiny6")
     {
         4
     } else {
@@ -64,7 +54,11 @@ fn sha256_file(path: &Path) -> Result<String> {
 impl Session {
     /// Check the pinned files, then start the runtime and load the model.
     pub(super) fn open(resources: &Path) -> Result<Self> {
-        for (name, expected) in DIGESTS {
+        let selected = super::model(super::backend());
+        for (name, expected) in [
+            (selected.file, selected.digest),
+            (VOCABULARY_FILE, VOCAB_DIGEST),
+        ] {
             let digest = sha256_file(&resources.join(name))
                 .with_context(|| format!("Missing model file: {name}"))?;
             ensure!(digest == expected, "Incorrect model file: {name}");
@@ -85,7 +79,7 @@ impl Session {
         catch_unwind(AssertUnwindSafe(|| {
             start(
                 library,
-                &resources.join(MODEL_FILE),
+                &resources.join(selected.file),
                 super::fused_attention(),
             )
         }))
@@ -173,7 +167,7 @@ fn start(library: &str, model: &Path, fused: bool) -> Result<Session> {
     }
     Ok(Session {
         fixed,
-        masked: false,
+        masked: super::model(backend).compact,
         runtime: builder.commit_from_file(model).map_err(failed)?,
         #[cfg(target_os = "macos")]
         decoder: None,
@@ -315,7 +309,7 @@ fn real_model_attention_parity() -> Result<()> {
         std::path::absolute(resources.join(LIBRARY))?
             .to_str()
             .context("Invalid library path")?,
-        &resources.join(MODEL_FILE),
+        &resources.join(super::model("cpu").file),
         !super::fused_attention(),
     )?;
     for (rows, width) in [(1, 3), (1, 39), (1, 194), (2, 178), (3, 67), (4, 194)] {
@@ -363,8 +357,8 @@ fn real_model_fixed_windows() -> Result<()> {
     let mut session = if matches!(super::backend(), "coreml-fp" | "coreml-ane" | "directml-fp") {
         Session::open(dir)?
     } else {
-        let model = dir.join(MODEL_FILE);
-        ensure!(sha256_file(&model)? == DIGESTS[0].1);
+        let model = dir.join(super::model("cpu").file);
+        ensure!(sha256_file(&model)? == super::model("cpu").digest);
         ort::init_from(
             std::path::absolute(dir.join(LIBRARY))?
                 .to_string_lossy()

@@ -28,7 +28,7 @@ type Options = {
   title: string
   pages: string
   workers: number
-  acceleration: "auto" | "cpu" | "hardware" | "ane"
+  acceleration: "auto" | "cpu" | "hardware" | "ane" | "tiny4" | "tiny6"
   batch: number
   proof: boolean
   force: boolean
@@ -496,12 +496,14 @@ function App() {
                 />
               </label>
               <label>
-                硬體加速
+                校對模型與加速
                 <select value={opt.acceleration} onChange={(e) => {
                   const acceleration = e.target.value as Options["acceleration"]
                   set({ acceleration, batch: acceleration === "hardware" || acceleration === "ane" ? 1 : opt.batch })
                 }}>
                   <option value="auto">{setup?.mac ? "自動 · SIMD 影像與 Accelerate 校對" : "自動 · SIMD 影像處理"}</option>
+                  <option value="tiny6">中文 RoBERTa · 6 層（實驗）</option>
+                  <option value="tiny4">中文 RoBERTa · 4 層（實驗）</option>
                   <option value="hardware">{setup?.mac ? "Core ML · CPU / GPU" : "DirectML"}（實驗）</option>
                   {setup?.mac && <option value="ane">Core ML · CPU / ANE（實驗）</option>}
                   <option value="cpu">相容模式 · 標準 CPU 校對</option>
@@ -527,6 +529,9 @@ function App() {
                     </label>
                   )}
                 </div>
+              )}
+              {(opt.acceleration === "tiny4" || opt.acceleration === "tiny6") && (
+                <small className="warn">小模型僅用於中文多輪校對，可能漏掉錯字或誤報人名。只提示候選，不修改正文。</small>
               )}
               {(opt.acceleration === "hardware" || opt.acceleration === "ane") && (
                 <small className="warn">

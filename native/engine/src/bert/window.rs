@@ -5,7 +5,9 @@
 //! renumbered EPUB. Anything that does not verify is a miss and is only ever recomputed.
 
 use super::{cache, is_chinese, is_space, sha256, token, Score};
-use super::{MARGIN, MODEL_ID, REVISION, SCHEMA, STRIDE, WINDOW};
+use super::{MARGIN, SCHEMA, STRIDE, WINDOW};
+#[cfg(test)]
+use super::{MODEL_ID, REVISION};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{fs, ops::Range, path::Path};
@@ -16,8 +18,19 @@ pub(super) const FOLDER: &str = "bert-windows-v1";
 /// folders use; it is empty for the reference backend.
 pub(super) fn method(platform: &str, backend: &str, batch: usize) -> String {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let model = super::model(backend);
     serde_json::json!([
-        FOLDER, MODEL_ID, REVISION, SCHEMA, platform, backend, os, arch, batch, STRIDE, WINDOW,
+        FOLDER,
+        model.id,
+        model.revision,
+        SCHEMA,
+        platform,
+        backend,
+        os,
+        arch,
+        batch,
+        STRIDE,
+        WINDOW,
         MARGIN
     ])
     .to_string()

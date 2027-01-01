@@ -3,6 +3,8 @@
 //! Port of `src/ocr2epub/proof.py`. The report lists places worth a look. It never changes the
 //! text and never decides which reading is right. All offsets count characters, not bytes.
 
+mod benchmark;
+pub(crate) use benchmark::benchmark;
 mod diff;
 mod unicode;
 
@@ -119,9 +121,12 @@ pub fn run(
         let (scored, found) = match scorer.as_mut() {
             Some(scorer) => {
                 let scores = scorer.page(number, text)?;
-                let found = scorer.with_gaps(number, text, |gap| {
+                let mut found = scorer.with_gaps(number, text, |gap| {
                     analyze_page(number, text, &texts, &terms, &scores, Some(gap))
                 })?;
+                if bert::model(bert::backend()).compact {
+                    refine(&mut found, |start, end| scorer.site(text, start, end))?;
+                }
                 (scores.len(), found)
             }
             None => (0, analyze_page(number, text, &texts, &terms, &[], None)?),
@@ -154,9 +159,9 @@ pub fn run(
 
     let model = match &scorer {
         Some(scorer) => json!({
-            "id": bert::MODEL_ID,
+            "id": bert::model(bert::backend()).id,
             "backend": bert::backend(),
-            "revision": bert::REVISION,
+            "revision": bert::model(bert::backend()).revision,
             "scoring_version": bert::SCHEMA,
             "batch_size": scorer.batch(),
             "chinese_characters": characters,
@@ -456,6 +461,56 @@ fn analyze_page(
     Ok(issues)
 }
 
+/// Small models miss context when neighbours are also masked. Give disputed
+/// readings a second pass with only that site hidden. Bound the cost on noisy scans.
+fn refine(
+    issues: &mut [Value],
+    mut predict: impl FnMut(usize, usize) -> Result<Score>,
+) -> Result<()> {
+    const MARKS: &str = "，。！？、；：『』「」（）《》〈〉…—,!?;:";
+    let mut budget = 24;
+    for issue in issues {
+        if budget == 0 {
+            break;
+        }
+        if issue["lm"]["signal"]
+            .as_str()
+            .is_some_and(|s| s != "uncertain")
+        {
+            continue;
+        }
+        let candidate = issue["candidate"].as_str().unwrap_or_default();
+        let mut chars = candidate.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            continue;
+        };
+        let original = issue["original"].as_str().unwrap_or_default();
+        let gap = original.is_empty();
+        let punctuation =
+            MARKS.contains(c) && (gap || original.chars().count() == 1 && MARKS.contains(original));
+        if !(punctuation || is_chinese(c) && single_chinese(original).is_some()) {
+            continue;
+        }
+        let start = issue["start"].as_u64().context("Missing OCR offset")? as usize;
+        let end = issue["end"].as_u64().context("Missing OCR end")? as usize;
+        budget -= 1;
+        let score = predict(start, end)?;
+        if score.top != candidate {
+            continue;
+        }
+        let supported = if punctuation {
+            score.prob >= 0.65 && (gap || score.gap >= 1.0)
+        } else {
+            bert::classify(original.chars().next().unwrap(), &score, &[candidate]) == "ocr_agrees"
+        };
+        if supported {
+            issue["lm"] = json!({"signal":if gap {"possible_gap"} else {"ocr_agrees"},
+                "offset":start,"top":score.top,"prob":score.prob,"gap":score.gap,"single_mask":true});
+        }
+    }
+    Ok(())
+}
+
 fn describe(
     number: usize,
     primary: &[char],
@@ -601,6 +656,46 @@ mod tests {
             (&json!("此处有"), &json!("字"))
         );
         assert_eq!((&issue["page"], &issue["id"]), (&json!(1), &json!("1-3-4")));
+    }
+
+    #[test]
+    fn refinement_checks_only_disputed_single_sites_and_caps_cost() {
+        let mark = json!({"start":1,"end":2,"original":"；","candidate":"："});
+        let mut found = vec![mark.clone(); 25];
+        let mut calls = 0;
+        refine(&mut found, |a, b| {
+            calls += 1;
+            assert_eq!((a, b), (1, 2));
+            Ok(Score {
+                offset: a,
+                top: "：".into(),
+                prob: 0.65,
+                gap: 2.0,
+            })
+        })
+        .unwrap();
+        assert_eq!(calls, 24);
+        assert_eq!(found[0]["lm"]["signal"], "ocr_agrees");
+        assert_eq!(found[0]["original"], "；");
+        assert_eq!(found[24], mark);
+        let mut ignored = vec![
+            found[0].clone(),
+            json!({"original":"甲","candidate":"乙丙"}),
+            json!({"original":"3","candidate":"8"}),
+        ];
+        refine(&mut ignored, |_, _| panic!("must skip")).unwrap();
+        let mut inserted = vec![json!({"start":1,"end":1,"original":"","candidate":"。"})];
+        refine(&mut inserted, |a, b| {
+            assert_eq!(a, b);
+            Ok(Score {
+                offset: a,
+                top: "。".into(),
+                prob: 0.91,
+                gap: 0.0,
+            })
+        })
+        .unwrap();
+        assert_eq!(inserted[0]["lm"]["signal"], "possible_gap");
     }
 
     #[test]
