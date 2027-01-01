@@ -154,6 +154,7 @@ pub fn run(
     let model = match &scorer {
         Some(scorer) => json!({
             "id": bert::MODEL_ID,
+            "backend": bert::backend(),
             "revision": bert::REVISION,
             "scoring_version": bert::SCHEMA,
             "batch_size": scorer.batch(),

@@ -4,6 +4,8 @@ use image::GrayImage;
 use libloading::Library;
 use std::{ffi::c_void, path::Path};
 
+mod luma;
+
 type Handle = *mut c_void;
 type Close = unsafe extern "system" fn(Handle);
 struct Owned(Handle, Close);
@@ -104,7 +106,7 @@ impl Pdf {
         }
     }
     // A private BGRA surface lets PDFium render directly into a bounded Rust buffer.
-    pub fn render(&self, n: usize, dpi: u32) -> Result<image::RgbImage> {
+    fn raster(&self, n: usize, dpi: u32) -> Result<(u32, u32, Vec<u8>)> {
         let page = self.page(n)?;
         unsafe {
             type Dim = unsafe extern "system" fn(Handle) -> f32;
@@ -139,15 +141,21 @@ impl Pdf {
                 unsafe extern "system" fn(Handle, Handle, i32, i32, i32, i32, i32, i32)
             )(bitmap.0, page.0, 0, 0, w, h, 0, 1);
             drop(bitmap);
-            for i in 0..(w * h) as usize {
-                let [b, g, r] = [pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2]];
-                pixels[i * 3..i * 3 + 3].copy_from_slice(&[r, g, b]);
-            }
-            pixels.truncate((w * h * 3) as usize);
-            image::RgbImage::from_raw(w as u32, h as u32, pixels).context("像素數量不符")
+            Ok((w as u32, h as u32, pixels))
         }
     }
+    pub fn render(&self, n: usize, dpi: u32) -> Result<image::RgbImage> {
+        let (w, h, mut pixels) = self.raster(n, dpi)?;
+        let count = pixels.len() / 4;
+        for i in 0..count {
+            let [b, g, r] = [pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2]];
+            pixels[i * 3..i * 3 + 3].copy_from_slice(&[r, g, b]);
+        }
+        pixels.truncate(count * 3);
+        image::RgbImage::from_raw(w, h, pixels).context("像素數量不符")
+    }
     pub fn gray(&self, n: usize, dpi: u32) -> Result<GrayImage> {
-        Ok(image::DynamicImage::ImageRgb8(self.render(n, dpi)?).into_luma8())
+        let (w, h, pixels) = self.raster(n, dpi)?;
+        luma::gray(w, h, &pixels).context("像素數量不符")
     }
 }

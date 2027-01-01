@@ -3,8 +3,24 @@
 //! Port of `src/ocr2epub/local_lm.py`. A score is evidence for review only, never an edit.
 //! All offsets count characters of the page text, not bytes.
 
+#[cfg(target_os = "macos")]
+mod accelerate;
 mod cache;
 mod onnx;
+
+pub(crate) fn backend() -> &'static str {
+    match std::env::var("OCR2EPUB_ACCEL").as_deref() {
+        Ok("cpu") => "cpu",
+        #[cfg(target_os = "macos")]
+        Ok("coreml") => "coreml",
+        #[cfg(windows)]
+        Ok("directml") => "directml",
+        #[cfg(target_os = "macos")]
+        _ => "accelerate",
+        #[cfg(not(target_os = "macos"))]
+        _ => "cpu",
+    }
+}
 
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -280,7 +296,11 @@ impl<'a> Scorer<'a> {
             1 => String::new(),
             _ => format!("batch{batch}-"),
         };
-        let folder = cache.join(format!("bert-{SCHEMA}-{mode}{REVISION}-{book}"));
+        let platform = match backend() {
+            "cpu" => String::new(),
+            name => format!("{name}-v1-"),
+        };
+        let folder = cache.join(format!("bert-{SCHEMA}-{platform}{mode}{REVISION}-{book}"));
         cache::create_folder(&folder)?;
         Ok(Self {
             folder,
@@ -561,8 +581,13 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         assert_eq!(names.len(), 3);
-        assert!(names.contains(&format!("bert-2-{REVISION}-a")));
-        assert!(names.contains(&format!("bert-2-batch2-{REVISION}-a")));
+        let prefix = if backend() == "cpu" {
+            String::new()
+        } else {
+            format!("{}-v1-", backend())
+        };
+        assert!(names.contains(&format!("bert-2-{prefix}{REVISION}-a")));
+        assert!(names.contains(&format!("bert-2-{prefix}batch2-{REVISION}-a")));
         assert!(Scorer::with_loader(cache.path(), "c", 5, || unreachable!()).is_err());
     }
 

@@ -14,6 +14,45 @@ pub fn clean(text: &str) -> String {
         })
         .collect()
 }
+/// Some searchable scans position each glyph separately. PDFium synthesizes
+/// spaces in the middle of Chinese words. Only compact single horizontal gaps
+/// on affected Chinese pages. Keep word boundaries, paragraphs and wider gaps.
+pub fn embedded_paragraphs(raw: &str, lang: &str) -> String {
+    let text = paragraphs(raw);
+    if lang == "en" {
+        return text;
+    }
+    let cjk = |c: char| {
+        crate::bert::is_chinese(c) || "。，、；：！？「」『』（）《》〈〉【】…—".contains(c)
+    };
+    let gap = |c: char| matches!(c, ' ' | '\u{a0}');
+    let chars: Vec<char> = text.chars().collect();
+    let split = chars
+        .windows(3)
+        .filter(|w| cjk(w[0]) && gap(w[1]) && cjk(w[2]))
+        .count();
+    if split < 3 || split * 50 < chars.len() {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if gap(c) && i > 0 && i + 1 < chars.len() {
+            let (a, b) = (chars[i - 1], chars[i + 1]);
+            if (cjk(a) && (cjk(b) || b.is_ascii_digit())) || (a.is_ascii_digit() && cjk(b)) {
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    // Rejoin a four-digit year only with a year marker and a clear left boundary.
+    static YEAR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let year = YEAR.get_or_init(|| {
+        regex::Regex::new(r"(^|[^0-9A-Za-z])([12]) ?([0-9]) ?([0-9]) ?([0-9])年").unwrap()
+    });
+    year.replace_all(&out, "${1}${2}${3}${4}${5}年")
+        .into_owned()
+}
+
 pub fn paragraphs(raw: &str) -> String {
     let mut out = String::new();
     let mut br = false;
@@ -182,6 +221,20 @@ pub fn write(path: &Path, book: Publication<'_>, doc: &crate::pdf::Pdf) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn embedded_chinese_spacing() {
+        let spaced = "中 文 測 試 ，於 1 9 7 4 年 。\n\nNew York 42 43  甲  乙";
+        assert_eq!(
+            embedded_paragraphs(spaced, "zh-Hant"),
+            "中文測試，於1974年。\nNew York 42 43  甲  乙"
+        );
+        assert_eq!(embedded_paragraphs("甲 乙 丙", "zh-Hans"), "甲 乙 丙");
+        assert_eq!(embedded_paragraphs(spaced, "en"), paragraphs(spaced));
+        assert_eq!(
+            embedded_paragraphs("简 体 中 文 测 试\n\n保 留 English words", "zh-Hans"),
+            "简体中文测试\n保留 English words"
+        );
+    }
     #[test]
     fn preserve_body() {
         assert_eq!(

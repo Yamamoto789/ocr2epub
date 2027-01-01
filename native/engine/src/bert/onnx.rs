@@ -32,7 +32,11 @@ const LIBRARY: &str = if cfg!(windows) {
 /// Same as the Python implementation, so both use a comparable share of the processor.
 const THREADS: usize = 3;
 
-pub(super) struct Session(OrtSession);
+pub(super) struct Session {
+    runtime: OrtSession,
+    #[cfg(target_os = "macos")]
+    decoder: Option<super::accelerate::Decoder>,
+}
 
 fn failed(error: ort::Error) -> anyhow::Error {
     anyhow!("ONNX Runtime: {error}")
@@ -65,20 +69,61 @@ impl Session {
             start(library, &resources.join(MODEL_FILE))
         }))
         .unwrap_or_else(|_| bail!("Could not load {LIBRARY}"))
-        .map(Self)
     }
 }
 
-fn start(library: &str, model: &Path) -> Result<OrtSession> {
+fn start(library: &str, model: &Path) -> Result<Session> {
     // Only the first call in a process takes effect; later ones find the same library.
     ort::init_from(library)
         .with_telemetry(false)
         .commit()
         .map_err(failed)?;
-    OrtSession::builder()
-        .and_then(|builder| builder.with_intra_threads(THREADS))
-        .and_then(|builder| builder.commit_from_file(model))
-        .map_err(failed)
+    let build = || {
+        OrtSession::builder()
+            .and_then(|builder| builder.with_intra_threads(THREADS))
+            .map_err(failed)
+    };
+    #[cfg(target_os = "macos")]
+    if super::backend() == "accelerate" {
+        let (bytes, decoder) = super::accelerate::Decoder::split(model)?;
+        let runtime = build()?.commit_from_memory(&bytes).map_err(failed)?;
+        return Ok(Session {
+            runtime,
+            decoder: Some(decoder),
+        });
+    }
+    let builder = build()?;
+    #[cfg(target_os = "macos")]
+    let builder = if super::backend() == "coreml" {
+        use ort::execution_providers::CoreMLExecutionProvider;
+        builder
+            .with_execution_providers([CoreMLExecutionProvider::default()
+                .build()
+                .error_on_failure()])
+            .map_err(failed)?
+    } else {
+        builder
+    };
+    #[cfg(windows)]
+    let builder = if super::backend() == "directml" {
+        use ort::execution_providers::DirectMLExecutionProvider;
+        builder
+            .with_parallel_execution(false)
+            .map_err(failed)?
+            .with_memory_pattern(false)
+            .map_err(failed)?
+            .with_execution_providers([DirectMLExecutionProvider::default()
+                .build()
+                .error_on_failure()])
+            .map_err(failed)?
+    } else {
+        builder
+    };
+    Ok(Session {
+        runtime: builder.commit_from_file(model).map_err(failed)?,
+        #[cfg(target_os = "macos")]
+        decoder: None,
+    })
 }
 
 impl Network for Session {
@@ -94,13 +139,22 @@ impl Network for Session {
         let (ids, attention) = (tensor(ids)?, tensor(vec![1; size])?);
         let segments = tensor(vec![0; size])?;
         let outputs = self
-            .0
+            .runtime
             .run(ort::inputs![
                 "input_ids" => ids,
                 "attention_mask" => attention,
                 "token_type_ids" => segments,
             ])
             .map_err(failed)?;
+        #[cfg(target_os = "macos")]
+        if let Some(decoder) = &self.decoder {
+            let (shape, hidden) = outputs[0].try_extract_tensor::<f32>().map_err(failed)?;
+            ensure!(
+                shape[..] == [rows as i64, width as i64, 768],
+                "Invalid encoder output"
+            );
+            return decoder.project(hidden, width, cells, read);
+        }
         let logits = outputs.get("logits").context("Invalid model output")?;
         let (shape, logits) = logits.try_extract_tensor::<f32>().map_err(failed)?;
         let vocabulary = match shape[..] {

@@ -28,6 +28,7 @@ type Options = {
   title: string
   pages: string
   workers: number
+  acceleration: "auto" | "cpu"
   batch: number
   proof: boolean
   force: boolean
@@ -62,6 +63,7 @@ const defaults = {
   pages: "all",
   proof: false,
   workers: 0,
+  acceleration: "auto" as const,
   batch: 1,
   force: true,
 }
@@ -493,6 +495,13 @@ function App() {
                   onChange={(e) => set({ proof: e.target.checked })}
                 />
               </label>
+              <label>
+                硬體加速
+                <select value={opt.acceleration} onChange={(e) => set({ acceleration: e.target.value === "cpu" ? "cpu" : "auto" })}>
+                  <option value="auto">{setup?.mac ? "自動 · SIMD 影像與 Accelerate 校對" : "自動 · SIMD 影像處理"}</option>
+                  <option value="cpu">相容模式 · 標準 CPU 校對</option>
+                </select>
+              </label>
               {(opt.proof || (opt.engine === "tesseract" && opt.force)) && (
                 <div className="row">
                   <label>
@@ -515,7 +524,7 @@ function App() {
                 </div>
               )}
               {opt.proof && opt.language !== "en" && opt.batch > 1 && (
-                <small className="warn">批次模式可能改變模型分數與校對提示。需要重現原結果時請用標準模式。</small>
+                <small className="warn">批次模式可能改變模型分數與校對提示。要與舊版比較，請選相容模式和批次 1。</small>
               )}
               <div className="group">
                 輸出資料夾

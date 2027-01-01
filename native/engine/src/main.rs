@@ -269,7 +269,7 @@ fn run(mut r: Value, root: &Path) -> Result<Value> {
                 uncertain.push(*n)
             }
         } else {
-            *text = book::paragraphs(text)
+            *text = book::embedded_paragraphs(text, lang)
         }
     }
     let raw = serde_json::to_vec(&base)?;

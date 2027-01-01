@@ -41,13 +41,23 @@ pub fn capacity() -> usize {
     thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4))
 }
 
-fn proof_tasks(options: &Value, limit: usize, pages: usize) -> Vec<(&'static str, usize, usize)> {
+fn proof_tasks(
+    options: &Value,
+    limit: usize,
+    pages: usize,
+    embedded: bool,
+) -> Vec<(&'static str, usize, usize)> {
     let mut tasks = vec![];
     if options["language"] != "en" {
         tasks.push(("bert", 0, 1));
     }
     if options["engine"] == "apple-vision" {
         tasks.push(("zoom", 0, 1));
+        // Embedded text pages have no primary Vision cache entry. Prepare them
+        // alongside the other passes instead of blocking the final comparison.
+        if embedded {
+            tasks.push(("vision", 0, 1));
+        }
     }
     let parts = limit.min(pages);
     for part in 0..parts {
@@ -130,6 +140,9 @@ impl Runner {
                 &request["options"],
                 limit,
                 result["pages"].as_u64().ok_or("缺少頁數")? as usize,
+                result["embeddedPages"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty()),
             );
             request["epub"] = result["file"].clone();
             request["pdfHash"] = result["pdfHash"].clone();
@@ -220,6 +233,13 @@ impl Runner {
             .stdout(Stdio::piped())
             .env_remove("TESSDATA_PREFIX")
             .env("OMP_THREAD_LIMIT", "1");
+        match &request["options"]["acceleration"] {
+            Value::Null => {} // CLI benchmarks may supply OCR2EPUB_ACCEL directly.
+            Value::String(mode) if matches!(mode.as_str(), "auto" | "cpu") => {
+                command.env("OCR2EPUB_ACCEL", mode);
+            }
+            _ => return Err("無效的硬體加速設定".into()),
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -331,7 +351,9 @@ esac
     #[test]
     fn bounded_tasks() {
         let opts = json!({"engine":"apple-vision","language":"zh-Hans"});
-        let jobs = proof_tasks(&opts, 4, 250);
+        let jobs = proof_tasks(&opts, 4, 250, false);
+        assert!(!jobs.contains(&("vision", 0, 1)));
+        assert!(proof_tasks(&opts, 4, 250, true).contains(&("vision", 0, 1)));
         for pass in ["tesseract", "detail"] {
             let mut numbers: Vec<_> = jobs
                 .iter()
@@ -342,7 +364,7 @@ esac
             assert_eq!(numbers, (0..250).collect::<Vec<_>>());
         }
         assert_eq!(
-            proof_tasks(&json!({"engine":"tesseract","language":"en"}), 4, 1).len(),
+            proof_tasks(&json!({"engine":"tesseract","language":"en"}), 4, 1, true).len(),
             2
         );
     }

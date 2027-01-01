@@ -106,6 +106,14 @@ async fn pick_folder(desk: State<'_, Desk>) -> Result<Option<PathBuf>, String> {
     Ok(Some(selected))
 }
 
+#[derive(Deserialize, serde::Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum Acceleration {
+    #[default]
+    Auto,
+    Cpu,
+}
+
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Options {
@@ -117,6 +125,8 @@ struct Options {
     proof: bool,
     #[serde(default)]
     workers: u8,
+    #[serde(default)]
+    acceleration: Acceleration,
     #[serde(default = "single")]
     batch: u8,
 }
@@ -275,6 +285,14 @@ mod tests {
     fn options_disallow_custom_destinations() {
         let options = json!({"language":"en","engine":"tesseract","title":"test","pages":"all","force":false,"proof":false});
         assert!(serde_json::from_value::<Options>(options.clone()).is_ok());
+        for mode in ["auto", "cpu", "invalid"] {
+            let mut value = options.clone();
+            value["acceleration"] = json!(mode);
+            assert_eq!(
+                serde_json::from_value::<Options>(value).is_ok(),
+                mode != "invalid"
+            );
+        }
         let mut extra = options;
         extra["folder"] = json!("/tmp");
         assert!(serde_json::from_value::<Options>(extra).is_err());

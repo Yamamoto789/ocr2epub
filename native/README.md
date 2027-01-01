@@ -1,4 +1,4 @@
-# OCR2EPUB Next · 0.5.0-alpha.3
+# OCR2EPUB Next · 0.5.0-alpha.4
 
 Next 是可與 v0.4.0 並存的 Tauri 2 桌面版。正式建置會將 React 與 TypeScript 前端嵌入執行檔，使用系統 WebView，不需啟動 Streamlit、連上網站或另裝 Python。原本的 CLI、網頁試用版與桌面版仍可單獨使用。
 
@@ -11,12 +11,19 @@ Next 是可與 v0.4.0 並存的 Tauri 2 桌面版。正式建置會將 React 與
 - 預設輸出到文件目錄下的 OCR2EPUB。每次會建立獨立子目錄。請閱讀最終的 `書名.epub`，另有逐頁文字 `pages.json`、驗收報告 `acceptance.json`及選用的 `proof/proof.json`。校對失敗時會保留已轉好的 EPUB 並提示。
 - 停止會中止目前的工作程序，未完成的目錄可能包含中間檔。重新選擇相同的 PDF 和辨識設定即可重用已快取的頁面。輸出和快取可能含有書稿文字，請選擇合適的本機目錄。若系統把「文件」同步至雲端，請自行改選非同步目錄。
 
+## 硬體加速
+
+- 「硬體加速」預設為「自動」。PDFium 的 BGRA 像素直接轉成灰階，免去中間 RGB 緩衝區的重排。Apple Silicon 使用 NEON，Windows x64 使用 AVX2 或 SSE2，沒有適用的指令集時使用通用轉換。預覽和 EPUB 內的彩色原頁維持原處理方式。
+- macOS 的中文 BERT 在記憶體內拆分固定版本的 ONNX 模型。編碼器照常處理整個上下文，最後一層只對需要預測的位置使用 Apple Accelerate 矩陣乘法。Windows 的 BERT 預設走 ONNX Runtime CPU。這些設定不保證使用 GPU 或神經網路引擎。Apple Vision 仍由作業系統自行調度。
+- 「相容模式」採用通用灰階轉換與完整的 CPU 模型。若要對照 alpha.3，使用此模式和批次 1。兩種模式的浮點數可能有差異，中文模型快取依推理後端與批次分開。報告的 `summary.model.backend` 表示評分方式。校對只會提供候選，原文不會被模型改寫。
+- 引擎程序讀取 `OCR2EPUB_ACCEL`。排程器會把明確指定的 `options.acceleration`（`auto` 或 `cpu`）傳給所有工作程序。僅供開發測試的 `coreml`（Mac）及 `directml`（Windows）需從命令列設定環境變數並省略該欄位，且需相容的 ONNX Runtime。Windows 測試包不含 DirectML。若指定的執行提供者無法載入，校對會顯示錯誤。預設不選這兩個實驗後端。
+
 ## 並行處理與模型精度
 
 - 「並行程序上限」預設為自動。依作業系統提供的可用邏輯核心數取一半，最少一個、最多四個。介面在自動模式下會讓少於八頁的文件或輸入單一頁碼的任務依序執行。低記憶體電腦可手動選 1。這個設定限制同時執行的工作程序數，模型內部仍可使用多個執行緒。
 - 開啟「重新辨識文字」並選 Tesseract 時，Rust 先把所選頁碼交錯分給不同程序，每個程序獨立開啟 PDF 並重用自己的 Tesseract 實例。智慧選字會逐頁檢查內嵌文字層再決定是否進行 OCR，避免預先辨識不需要的頁面。
-- 啟用多輪校對時，Rust 會在 EPUB 產生後並行安排 Tesseract 300 和 400 DPI、選用的 Vision 360 DPI 及 BERT。Vision 288 DPI 會優先重用轉檔結果。多程序進度按各工作完成比例加總，並非預計剩餘時間。各程序先驗證快取，僅重算缺少或無效的資料。最後依頁序驗證快取、補跑遺漏或失敗的頁面並產生報告。若校對仍失敗，可保留已轉好的 EPUB。
-- 「BERT 批次大小」只在中文多輪校對顯示。預設 1 沿用既有計算方式。2 至 4 將同一個文字視窗內的多組遮罩合併推理。量化模型的輸出可能改變，亦可能耗用更多記憶體或變慢。不同批次大小各自快取。桌面版由視窗設定決定。
+- 啟用多輪校對時，Rust 會在 EPUB 產生後並行安排 Tesseract 300 和 400 DPI、選用的 Vision 360 DPI 及 BERT。Vision 288 DPI 會優先重用轉檔結果。含內嵌文字頁的書會將缺少的 288 DPI 辨識也排入並行工作。多程序進度按各工作完成比例加總，並非預計剩餘時間。各程序先驗證快取，僅重算缺少或無效的資料。最後依頁序驗證快取、補跑遺漏或失敗的頁面並產生報告。若校對仍失敗，可保留已轉好的 EPUB。
+- 「BERT 批次大小」只在中文多輪校對顯示。預設 1 讓每組遮罩獨立推理。2 至 4 將同一個文字視窗內的多組遮罩合併推理。量化模型的輸出可能改變，亦可能耗用更多記憶體或變慢。不同批次大小各自快取。桌面版由視窗設定決定。
 - 若要測量首次速度，請使用新目錄。若要測量重跑，保持 PDF、書名、辨識設定及快取目錄不變。校對報告的 scans 記錄各輪的文字頁數。下方基準程式的 preparation 則列出預先執行的各項工作與耗時。並行工作時間彼此重疊，請用最末筆 elapsed 作為全程秒數。
 
 ## 程式邊界
@@ -41,6 +48,12 @@ cargo build --locked --release --manifest-path engine/Cargo.toml
 cargo build --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 cargo test --locked --release --manifest-path engine/Cargo.toml
 cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
+```
+
+檢查所有 RGB 色值並量測單頁灰階轉換，可在目標機器執行下列指令。測量全流程時須另用同一份 PDF、頁碼、批次與並行設定，分開建立空快取，交替執行兩種模式。請一併比較 EPUB 雜湊、模型提示和總耗時。
+
+```sh
+cargo test --release --locked --manifest-path engine/Cargo.toml pdf::luma -- --include-ignored --nocapture --test-threads=1
 ```
 
 ### 準備離線依賴
@@ -88,7 +101,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --locked --release --features cus
   "cache": "/path/to/cache",
   "options": {
     "engine": "tesseract", "language": "zh-Hant", "title": "測速",
-    "force": true, "proof": true, "pages": "all", "workers": 4, "batch": 1
+    "force": true, "proof": true, "pages": "all", "workers": 4, "batch": 1, "acceleration": "auto"
   }
 }
 ```
