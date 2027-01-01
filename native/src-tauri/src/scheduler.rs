@@ -128,8 +128,14 @@ impl Runner {
             return self.call(&request, notify);
         }
         let proof = options["proof"] == true;
+        let primary = options["engine"] == "tesseract" && options["force"] == true;
+        // Only the final comparison may contact a vision model. Other workers never receive its
+        // address or key.
+        let visual = request["options"]
+            .as_object_mut()
+            .and_then(|options| options.remove("visual"));
         let mut events = vec![];
-        if options["engine"] == "tesseract" && options["force"] == true {
+        if primary {
             let tasks = (0..limit).map(|i| ("primary", i, limit)).collect();
             events.extend(self.pool(&request, tasks, limit, "primary", notify));
         }
@@ -150,9 +156,17 @@ impl Runner {
             request["epubHash"] = result["epubHash"].clone();
             events.extend(self.pool(&request, tasks, limit, "parallel", notify));
             request["action"] = json!("finish");
+            if let Some(visual) = visual {
+                request["options"]["visual"] = visual;
+            }
             notify(json!({"stage":"validate","current":0,"total":1}));
             match self.call(&request, notify) {
-                Ok(summary) => result["review"] = summary["review"].clone(),
+                Ok(summary) => {
+                    result["review"] = summary["review"].clone();
+                    if summary["visual"].is_object() {
+                        result["visual"] = summary["visual"].clone();
+                    }
+                }
                 Err(e) => result["warning"] = json!(format!("已輸出 EPUB。額外校對未完成。{e}")),
             }
         }
@@ -353,6 +367,67 @@ esac
         assert_eq!(with("hybrid").unwrap()["kind"], "result");
         assert_eq!(with("unknown").unwrap_err(), "無效的硬體加速設定");
         fs::remove_file(&desk.worker).unwrap();
+        fs::remove_dir(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn visual_settings_only_reach_the_final_comparison() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let home = std::env::temp_dir().join(format!("visual-test-{}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let worker = home.join("stub");
+        fs::write(
+            &worker,
+            r#"#!/bin/sh
+request=$(cat)
+printf '%s\n' "$request" >> requests
+case "$request" in
+  *'"action":"finish"'*)
+    echo 'OCR2EPUB:{"kind":"progress","stage":"visual","current":1,"total":1}'
+    echo 'OCR2EPUB:{"kind":"result","review":3,"visual":{"selected":1}}' ;;
+  *'"deferProof":true'*) echo 'OCR2EPUB:{"kind":"result","pages":2,"pdfHash":"digest"}' ;;
+  *'"action":"convert"'*) echo 'OCR2EPUB:{"kind":"result","review":4,"visual":{"selected":2}}' ;;
+  *) echo 'OCR2EPUB:{"kind":"result"}' ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+        let desk = Runner::new(worker.clone());
+        let log = home.join("requests");
+        let run = |workers: u8| {
+            let stages = Mutex::new(vec![]);
+            let result = desk
+                .run(
+                    json!({"action":"convert","options":{"engine":"tesseract","language":"en",
+                        "force":true,"proof":true,"workers":workers,
+                        "visual":{"provider":"novita","apiKey":"secret"}}}),
+                    &|event| stages.lock().unwrap().push(event["stage"].clone()),
+                )
+                .unwrap();
+            let requests = fs::read_to_string(&log).unwrap();
+            fs::remove_file(&log).unwrap();
+            assert!(!result.to_string().contains("secret"));
+            (result, requests, stages.into_inner().unwrap())
+        };
+
+        let (result, requests, stages) = run(2);
+        assert_eq!(result["review"], 3);
+        assert_eq!(result["visual"]["selected"], 1);
+        assert!(stages.contains(&json!("visual")));
+        assert!(requests.lines().count() > 2);
+        for request in requests.lines() {
+            let request: Value = serde_json::from_str(request).unwrap();
+            let last = request["action"] == "finish";
+            assert_eq!(request["options"].get("visual").is_some(), last);
+            assert_eq!(request.to_string().contains("secret"), last);
+        }
+
+        let (result, requests, _) = run(1);
+        assert_eq!(result["visual"]["selected"], 2);
+        assert_eq!(requests.lines().count(), 1);
+        fs::remove_file(worker).unwrap();
         fs::remove_dir(home).unwrap();
     }
 

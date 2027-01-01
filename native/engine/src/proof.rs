@@ -8,6 +8,7 @@ pub(crate) use benchmark::benchmark;
 mod diff;
 mod hybrid;
 mod unicode;
+pub(crate) mod visual;
 
 use crate::bert::{self, is_chinese, is_space, single_chinese, Gap, Score, Scorer};
 use anyhow::{ensure, Context, Result};

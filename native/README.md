@@ -11,6 +11,31 @@ Next 是可與 v0.4.0 並存的 Tauri 2 桌面版。正式建置會將 React 與
 - 預設輸出到文件目錄下的 OCR2EPUB。每次會建立獨立子目錄。請閱讀最終的 `書名.epub`，另有逐頁文字 `pages.json`、驗收報告 `acceptance.json`及選用的 `proof/proof.json`。校對失敗時會保留已轉好的 EPUB 並提示。
 - 停止會中止目前的工作程序，未完成的目錄可能包含中間檔。重新選擇相同的 PDF 和辨識設定即可重用已快取的頁面。輸出和快取可能含有書稿文字，請選擇合適的本機目錄。若系統把「文件」同步至雲端，請自行改選非同步目錄。
 
+## P4 視覺複查（選用）
+
+選擇整本書並開啟「多輪校對報告」，在「視覺模型複查」選擇服務。預設關閉。先照常輸出 EPUB，完成本機比對後才送出頁面影像。沒有服務、拒絕連線、轉錄失敗或讀法不一致時保留原始文字。報告只供核對，請勿批次套用候選。
+
+| 服務 | 模型與準備 |
+| --- | --- |
+| 本機 Ollama | 先安裝並啟動 Ollama，執行 `ollama pull deepseek-ocr:3b`。預設使用 11434 埠，這是第一代模型。 |
+| 本機 vLLM | 在支援的環境提供 `deepseek-ai/DeepSeek-OCR-2` 的 OpenAI 相容視覺服務，預設使用 8000 埠。 |
+| Novita | 固定使用 `deepseek/deepseek-ocr-2`。輸入當次使用的金鑰，或在啟動程式前設定 `NOVITA_API_KEY`。 |
+| 其他 OpenAI 相容服務 | 填入完整的 `/chat/completions` 位址和支援圖片輸入的模型名稱。外部端點必須使用 HTTPS。 |
+
+桌面版不內附視覺大模型，也不會自動啟動或下載它。服務須能讀取 base64 PNG 並傳回 `choices[0].message.content` 字串。Ollama 和 vLLM 預設只允許回環網址。請確認本機服務不會轉送資料。Novita 或自訂相容服務須每次同意傳送影像。金鑰只在記憶體與標準輸入中傳遞，不寫入指令列、報告與快取。不要在網址或模型欄填入金鑰。
+
+- 「智慧選擇」優先檢查文字異常稀少、讀法衝突、長段差異及可能漏字的頁面。預設 20 頁，最多 5000 頁，可同時發出 1 至 4 個請求。「整本書」按頁序複查至上限。
+- 對集中的疑點，可依文字位置和水平墨跡行估算區域。找不到可靠區域會傳整頁。局部讀法須有兩端唯一文字可定位，否則不加入建議。整頁模式一律傳整頁。未對複雜表格和直排做專項還原。
+- 讀法按相同位置比對，忽略寬度、空白差異。相同引擎的不同解析度只計為一類。僅視覺模型提出的差異列在最後。辨識來源數不代表正確機率。
+- `proof/proof.json` 的 `summary.visual` 記錄實際請求次數、快取命中、失敗及用量，`visualPages` 記錄各頁情況。僅 Novita 在用量完整時按每百萬輸入和輸出 token 各 US$0.03 估算，實際費用以服務商為準。異常回應最多重試一次，頁數上限不等於計費請求上限。
+- 本機 `visual-v1` 快取按服務、模型、版本及實際圖片內容區分，可能含書稿。中斷後以相同設定重跑可使用已存讀法。模型名稱不變但模型實體變動時請更換名稱或快取位置。
+
+直接呼叫 Rust 引擎時，可在 `options` 中加入以下設定。其餘欄位沿用整本書轉換請求。
+
+```json
+{"proof":true,"visual":{"provider":"ollama","endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"deepseek-ocr:3b","scope":"smart","crop":true,"limit":20,"workers":1,"consent":false}}
+```
+
 ## 硬體加速
 
 - 「硬體加速」預設為「自動」。PDFium 的 BGRA 像素直接轉成灰階，免去中間 RGB 緩衝區的重排。Apple Silicon 使用 NEON，Windows x64 使用 AVX2 或 SSE2，沒有適用的指令集時使用通用轉換。預覽和 EPUB 內的彩色原頁維持原處理方式。
@@ -47,7 +72,7 @@ Next 是可與 v0.4.0 並存的 Tauri 2 桌面版。正式建置會將 React 與
 
 `src/main.tsx` 負責預覽、狀態與校對清單。Rust 的 `src-tauri/src/main.rs` 與 `src-tauri/src/scheduler.rs` 管理檔案選擇、工作程序、取消、進度通道和上一次輸出的校對資料。每次只容許一項工作。執行檔與引擎位置由 Rust 決定。前端沒有通用 shell 或檔案系統權限。
 
-桌面程式只會啟動同一套件內的 `ocr2epub-engine`。這是每個請求一個程序的 Rust 執行檔，從標準輸入讀取一份 UTF-8 JSON，以 `OCR2EPUB:` 為行首回傳進度、結果或錯誤。處理書稿無需 Node、Python 或網路。舊版 Python 程式保留供 CLI、Streamlit 和回歸對照使用。
+桌面程式只會啟動同一套件內的 `ocr2epub-engine`。這是每個請求一個程序的 Rust 執行檔，從標準輸入讀取一份 UTF-8 JSON，以 `OCR2EPUB:` 為行首回傳進度、結果或錯誤。預設轉換及校對無需 Node、Python 或網路。開啟視覺複查後會連線至指定服務。舊版 Python 程式保留供 CLI、Streamlit 和回歸對照使用。
 
 - PDFium 在每個程序內開啟一份來源文件，單頁產生預覽或 OCR 像素。OCR 會使用 Tesseract C API 或 macOS 的 Vision。Vision 由極小的 Objective-C 橋接層發送系統請求。程式使用本機 OCR 語言資料，中文校對會比對模型和詞表的 SHA-256。
 - 逐頁 OCR 快取按 PDF 內容、語言、辨識輪次、頁碼和快取版本分開，重讀時檢查完整性。模型快取另以 EPUB、模型版本、批次和原文核對。各程序分開讀取整份 PDF，記憶體不足時設為單程序。
@@ -98,6 +123,7 @@ done
 node package.mjs macos src-tauri/target/release/ocr2epub-native engine/target/release/ocr2epub-engine deps ../../next-mac
 app="../../next-mac/OCR2EPUB Next.app/Contents"
 node test-engine.mjs "$app/Resources/engine/ocr2epub-engine"
+node test-visual.mjs "$app/Resources/engine/ocr2epub-engine"
 OCR2EPUB_TEST_RESOURCES="$app/Resources/engine" cargo test --locked --release --manifest-path engine/Cargo.toml -- --ignored real_model
 "$app/MacOS/ocr2epub-native" --self-test
 ```
@@ -105,6 +131,7 @@ OCR2EPUB_TEST_RESOURCES="$app/Resources/engine" cargo test --locked --release --
 ```powershell
 node package.mjs windows src-tauri/target/release/ocr2epub-native.exe engine/target/release/ocr2epub-engine.exe deps ../../next-win
 node test-engine.mjs "../../next-win/OCR2EPUB Next/engine/ocr2epub-engine.exe"
+node test-visual.mjs "../../next-win/OCR2EPUB Next/engine/ocr2epub-engine.exe"
 $process = Start-Process -FilePath "../../next-win/OCR2EPUB Next/OCR2EPUB Next.exe" -ArgumentList "--self-test" -PassThru -Wait
 if ($process.ExitCode -ne 0) { throw "Desktop self-test failed" }
 ```

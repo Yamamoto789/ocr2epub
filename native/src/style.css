@@ -115,6 +115,15 @@ h1 em {
   color: #557168;
   font-size: 13px;
 }
+.private.external {
+  color: #974820;
+  min-width: 0;
+}
+.private.external span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 main {
   display: grid;
   grid-template-columns: minmax(0, 1.57fr) minmax(355px, 1fr);
@@ -373,6 +382,53 @@ select,
 .switch input:checked:before {
   transform: translateX(15px);
 }
+.visual {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px 14px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: #f8faf6;
+}
+.visual label > small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  margin-top: 4px;
+}
+.visual input[aria-invalid="true"]:not([type="checkbox"]) {
+  border-color: #b4653a;
+}
+.consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e6c9a8;
+  border-radius: 9px;
+  background: #fff8ec;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.consent > span {
+  min-width: 0;
+}
+.consent small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  margin-top: 3px;
+  color: #7a5334;
+}
+.consent input {
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  flex-shrink: 0;
+  accent-color: var(--green);
+  cursor: pointer;
+}
 .path {
   justify-content: start;
   font-size: 13px;
@@ -495,4 +551,13 @@ progress {
   background: #ffebae;
   color: #84480d;
   border-radius: 3px;
+}
+.snippets .evidence {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.evidence span {
+  display: block;
 }

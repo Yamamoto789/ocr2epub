@@ -5,3 +5,5 @@ The desktop source is covered by the repository LICENSE. The Next native package
 The normalization table in engine/src/proof/unicode15.txt is derived from Unicode 15.0 data. Copyright Unicode, Inc. See Unicode-3.0.txt for the Unicode License v3.
 
 The local P2 preview includes modified, quantized ONNX exports of the UER Chinese RoBERTa masked language models [L-4 H-512](https://huggingface.co/uer/chinese_roberta_L-4_H-512/tree/f22b50972cc3cf472c6cdfdd71ca2635dfbd434c) and [L-6 H-768](https://huggingface.co/uer/chinese_roberta_L-6_H-768/tree/e6dae13fcd4eece031be29472ad85c9b7a95625c). The upstream model cards do not specify a redistribution license for these weights. These local evaluation files are separate from the Apache-licensed BERT model. Check permissions before redistribution.
+
+P4 uses ureq, rustls, ring and webpki-roots for optional visual review. See engine/Cargo.lock for exact dependency versions. DeepSeek-OCR and DeepSeek-OCR 2 weights are not bundled. Model runtimes and remote services are selected by the user and have separate terms.

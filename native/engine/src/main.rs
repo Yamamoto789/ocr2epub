@@ -115,7 +115,7 @@ fn finish(
     scanner: &mut ocr::Scanner,
     dir: &Path,
     base: &Pages,
-) -> Result<usize> {
+) -> Result<Value> {
     let mut scans = BTreeMap::new();
     let mut stages = vec!["tesseract", "detail"];
     if r["options"]["engine"] == "apple-vision" {
@@ -135,7 +135,15 @@ fn finish(
         }
         scans.insert(stage.to_owned(), texts);
     }
-    let report = proof::run(r, base, &scans, root, &|i, t| progress("compare", i, t))?;
+    let mut report = proof::run(r, base, &scans, root, &|i, t| progress("compare", i, t))?;
+    proof::visual::review(
+        &r["options"]["visual"],
+        scanner.doc,
+        base,
+        scanner.cache,
+        &scans,
+        &mut report,
+    );
     // Validate the files again after long-running inference, before publishing offsets.
     let final_hash = hash(&fs::read(field(r, "path")?)?);
     verify(r, &final_hash)?;
@@ -144,7 +152,11 @@ fn finish(
     let mut f = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer(&mut f, &report)?;
     f.persist_noclobber(dir.join("proof/proof.json"))?;
-    Ok(count)
+    let mut result = json!({"review":count});
+    if let Some(summary) = report["summary"].get("visual") {
+        result["visual"] = summary.clone();
+    }
+    Ok(result)
 }
 fn usable(text: &str) -> bool {
     text.chars().filter(|c| c.is_alphanumeric()).count() >= 36 && !text.contains(['\u{fffd}', '\0'])
@@ -188,7 +200,7 @@ fn run(mut r: Value, root: &Path) -> Result<Value> {
     if action == "finish" {
         ensure!(proof, "未開啟校對");
         let (dir, base) = verify(&r, &pdf_hash)?;
-        return Ok(json!({"review":finish(&r,root,&mut scanner,&dir,&base)?}));
+        return finish(&r, root, &mut scanner, &dir, &base);
     }
     if action == "prepare" {
         let stage = field(&r, "stage")?;
@@ -306,7 +318,10 @@ fn run(mut r: Value, root: &Path) -> Result<Value> {
         r["pdfHash"] = json!(pdf_hash);
         r["textHash"] = json!(text_hash);
         match finish(&r, root, &mut scanner, &dir, &base) {
-            Ok(count) => result["review"] = json!(count),
+            Ok(fields) => result
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone()),
             Err(err) => result["warning"] = json!(format!("已輸出 EPUB。額外校對未完成。{err:#}")),
         }
     }

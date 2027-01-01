@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  Cloud,
   FileText,
   FolderOpen,
   HardDrive,
@@ -19,8 +20,23 @@ import {
 } from "lucide-react"
 import "./style.css"
 import icon from "../src-tauri/icons/book.svg"
+import {
+  destination,
+  explainEvidence,
+  off,
+  problem,
+  request,
+  services,
+  sources,
+  summarize,
+  type Evidence,
+  type Problem,
+  type Provider,
+  type Visual,
+  type VisualResult,
+} from "./visual"
 
-type Boot = { folder: string; mac: boolean; sample: string | null; capacity: number }
+type Boot = { folder: string; mac: boolean; sample: string | null; capacity: number; novitaKey: boolean }
 type Book = { title: string; pages: number; page: number; path: string; bytes: number; image: string }
 type Options = {
   language: string
@@ -32,7 +48,9 @@ type Options = {
   batch: number
   proof: boolean
   force: boolean
+  visual: Visual
 }
+type Change = Partial<Omit<Options, "visual">> & { visual?: Partial<Visual> }
 type Progress = { stage: string; current: number; total: number; page?: number }
 type Result = {
   file: string
@@ -43,6 +61,7 @@ type Result = {
   review: number | null
   warning: string | null
   imagePages: number[]
+  visual?: VisualResult | null
 }
 const labels: Record<string, string> = {
   primary: "多程序文字辨識",
@@ -55,23 +74,184 @@ const labels: Record<string, string> = {
   detail: "高解析度比對",
   zoom: "Vision 放大比對",
   compare: "整理校對報告",
+  visual: "視覺模型複查",
 }
-const defaults = {
+const defaults: Options = {
   language: "zh-Hant",
   engine: "tesseract",
   title: "",
   pages: "all",
   proof: false,
   workers: 0,
-  acceleration: "auto" as const,
+  acceleration: "auto",
   batch: 1,
   force: true,
+  visual: off,
 }
 const nameOf = (path: string) => path.split(/[\\/]/).pop()
 const explain = (error: unknown) =>
   String(error) === "CANCELLED" ? "已停止處理。下次轉換可重用已辨識的頁面。" : String(error)
 
-type Difference = { category: string; page: number; before: string; original: string; after: string; candidate: string; lm?: {top?: string; signal?: string} | null }
+type Difference = {
+  category: string
+  page: number
+  before: string
+  original: string
+  after: string
+  candidate: string
+  options?: Record<string, string>
+  lm?: { top?: string; signal?: string } | null
+  visual?: Evidence
+}
+
+function VisualSettings({
+  value: v,
+  savedKey,
+  issue,
+  change,
+}: {
+  value: Visual
+  savedKey: boolean
+  issue?: Problem
+  change: (visual: Partial<Visual>) => void
+}) {
+  const { url, external, cloud } = destination(v)
+  const invalid = (field: Problem["field"]) =>
+    issue?.field === field ? { "aria-invalid": true, "aria-describedby": "visual-problem" } : {}
+  const plainInput = { spellCheck: false, autoCapitalize: "off", autoCorrect: "off", autoComplete: "off" } as const
+  return (
+    <div className="visual" role="group" aria-label="視覺模型複查">
+      <label>
+        視覺模型複查（選用）
+        <select
+          value={v.provider}
+          onChange={(e) => {
+            const provider = e.target.value as Provider
+            // A key belongs to one service and never follows the user to another.
+            change({ provider, ...services[provider], apiKey: undefined })
+          }}
+        >
+          <option value="off">關閉</option>
+          <option value="ollama">Ollama · 本機</option>
+          <option value="vllm">vLLM · 本機</option>
+          <option value="novita">Novita AI · 雲端</option>
+          <option value="compatible">其他 OpenAI 相容服務</option>
+        </select>
+      </label>
+      {v.provider === "off" ? (
+        <small>用獨立的視覺模型重讀頁面影像，協助判斷 OCR 分歧。只提供佐證，不修改正文。</small>
+      ) : (
+        <>
+          {v.provider === "novita" ? (
+            <small>固定連線至 {url?.host}，使用 {v.model}</small>
+          ) : (
+            <>
+              <label>
+                服務位址
+                <input
+                  type="url"
+                  {...plainInput}
+                  {...invalid("endpoint")}
+                  value={v.endpoint}
+                  placeholder="https://example.com/v1/chat/completions"
+                  onChange={(e) => change({ endpoint: e.target.value, apiKey: undefined })}
+                />
+              </label>
+              <label>
+                模型名稱
+                <input
+                  {...plainInput}
+                  {...invalid("model")}
+                  value={v.model}
+                  placeholder="服務提供的模型名稱"
+                  onChange={(e) => change({ model: e.target.value })}
+                />
+              </label>
+            </>
+          )}
+          {!external && <small>請先啟動服務並下載模型。頁面影像只會送到這部電腦上的服務。</small>}
+          <label>
+            複查範圍
+            <select value={v.scope} onChange={(e) => change({ scope: e.target.value as Visual["scope"] })}>
+              <option value="smart">智慧選擇 · 優先複查疑點較多的頁面</option>
+              <option value="all">整本書 · 依頁序複查到上限</option>
+            </select>
+          </label>
+          <div className="row">
+            <label>
+              複查頁數上限
+              <input
+                type="number"
+                min={1}
+                max={5000}
+                step={1}
+                {...invalid("limit")}
+                value={v.limit || ""}
+                onChange={(e) => change({ limit: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              同時請求數
+              <select value={v.workers} onChange={(e) => change({ workers: Number(e.target.value) })}>
+                <option value={1}>1 · 依序執行</option>
+                {[2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+          </div>
+          <label className="switch">
+            <span>
+              自動裁切疑點區域
+              <small>
+                {v.scope === "all"
+                  ? "整本書複查一律使用整頁影像"
+                  : v.crop
+                    ? "無法定位疑點時仍會使用整頁影像"
+                    : "每次都使用整頁影像"}
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              disabled={v.scope === "all"}
+              checked={v.crop && v.scope !== "all"}
+              onChange={(e) => change({ crop: e.target.checked })}
+            />
+          </label>
+          {cloud && (
+            <label>
+              API 金鑰
+              <input
+                type="password"
+                {...plainInput}
+                aria-invalid={issue?.field === "key"}
+                aria-describedby={issue?.field === "key" ? "visual-problem visual-key" : "visual-key"}
+                value={v.apiKey ?? ""}
+                placeholder={v.provider !== "novita" ? "服務不需要時可留空" : savedKey ? "留空則使用 NOVITA_API_KEY" : "必填"}
+                onChange={(e) => change({ apiKey: e.target.value })}
+              />
+              <small id="visual-key">不會存檔。更換服務、修改位址或關閉程式後需重新輸入。</small>
+            </label>
+          )}
+          {external && (
+            <label className="consent">
+              <input
+                type="checkbox"
+                {...invalid("consent")}
+                checked={v.consent}
+                onChange={(e) => change({ consent: e.target.checked })}
+              />
+              <span>
+                我同意將這本書的頁面影像傳送至 <bdi>{url?.host || "上方的服務"}</bdi>
+                <small>
+                  影像可能包含完整書頁內容，傳出後無法收回，並可能產生費用。同意只適用於下一次轉換，變更設定後需重新確認。
+                </small>
+              </span>
+            </label>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
 
 function Review({
   page,
@@ -96,7 +276,7 @@ function Review({
   return (
     <div className="review">
       <div className="stat">
-        <span>{items.some(i => i.lm?.signal) ? "OCR 與模型一致的疑點優先，按下對照原頁" : "按下差異可對照原頁，正文維持原樣"}</span>
+        <span>{items.some(i => i.visual) ? "多個來源一致的疑點優先，按下對照原頁" : items.some(i => i.lm?.signal) ? "OCR 與模型一致的疑點優先，按下對照原頁" : "按下差異可對照原頁，正文維持原樣"}</span>
         <div className="tabs">
           <button
             aria-label="上一批差異"
@@ -124,8 +304,12 @@ function Review({
           >
             <small>
               {offset + i + 1} · 第 {item.page} 頁{"　"}
-              {item.category === "model" ? (
-                <strong>僅模型推測「{item.candidate}」</strong>
+              {item.category === "visual" ? (
+                <strong>僅視覺模型提出「{item.candidate || "刪除"}」</strong>
+              ) : item.category === "model" ? (
+                <strong>
+                  {item.visual?.verdict === "candidate" ? "模型推測" : "僅模型推測"}「{item.candidate}」
+                </strong>
               ) : (
                 <>候選「{item.candidate || "刪除"}」{item.lm?.top && <strong> · 模型「{item.lm.top}」</strong>}</>
               )}
@@ -136,6 +320,10 @@ function Review({
               <mark>{item.original || "∧"}</mark>
               {item.after}
             </span>
+            <small className="evidence">
+              {sources(item).length > 0 && <>候選來源　{sources(item).join("、")}</>}
+              {item.visual && <span>{explainEvidence(item.visual)}</span>}
+            </small>
           </button>
         ))}
       </div>
@@ -156,8 +344,9 @@ function App() {
   const [seconds, setSeconds] = useState(0)
   const [pageText, setPageText] = useState("")
   const busyRef = useRef(false)
-  const set = (change: Partial<Options>) => {
-    setOpt((old) => ({ ...old, ...change }))
+  const set = ({ visual, ...change }: Change) => {
+    // Consent covers one conversion with exactly these settings, so any other change revokes it.
+    setOpt((old) => ({ ...old, ...change, visual: { ...old.visual, consent: false, ...visual } }))
     setMessage("")
     setResult(undefined)
   }
@@ -219,7 +408,11 @@ function App() {
     try {
       // Startup costs outweigh parallelism on short documents and single-page samples.
       const short = input.pages < 8 || /^\d+$/.test(options.pages.trim())
-      const settings = options.workers === 0 && short ? { ...options, workers: 1 } : options
+      const settings: Options = {
+        ...options,
+        workers: options.workers === 0 && short ? 1 : options.workers,
+        visual: request(options.visual, options.proof),
+      }
       const output = await invoke<Result>("convert", { path: input.path, options: settings, progress: channel })
       setResult(output)
       return output
@@ -228,6 +421,7 @@ function App() {
     } finally {
       clearInterval(timer)
       tick()
+      setOpt((old) => ({ ...old, visual: { ...old.visual, consent: false } }))
       busyRef.current = false
       setBusy(null)
     }
@@ -293,13 +487,17 @@ function App() {
   }, [])
 
   const running = busy === "running" || busy === "stopping"
-  const percent = progress ? Math.round((progress.current * 100) / progress.total) : 0
+  const percent = progress?.total ? Math.round((progress.current * 100) / progress.total) : 0
   const status = !progress
     ? "正在準備轉換"
     : progress.stage === "validate"
       ? labels.validate
       : (labels[progress.stage] ?? progress.stage) +
         (["primary","parallel"].includes(progress.stage) ? "　"+percent+"%" : "　"+progress.current+" / "+progress.total)
+  const visual = request(opt.visual, opt.proof)
+  const target = destination(visual)
+  const issue = problem(visual, setup?.novitaKey)
+  const summary = result?.visual && summarize(result.visual, target.external)
   const resetPage = () => setPageText(String(book?.page ?? ""))
   const changePage = () => {
     const n = Number(pageText)
@@ -315,10 +513,17 @@ function App() {
           OCR2EPUB <em>Next</em>
         </h1>
         <span className="version">0.5 α2</span>
-        <span className="private">
-          <ShieldCheck size={17} />
-          僅在本機處理
-        </span>
+        {target.external ? (
+          <span className="private external">
+            <Cloud size={17} />
+            <span>視覺複查會傳送頁面影像至 {target.url?.host || "指定服務"}</span>
+          </span>
+        ) : (
+          <span className="private">
+            <ShieldCheck size={17} />
+            僅在本機處理
+          </span>
+        )}
       </header>
       <main>
         <section className="pane viewer">
@@ -553,6 +758,14 @@ function App() {
               {opt.proof && opt.language !== "en" && opt.batch > 1 && (
                 <small className="warn">批次模式可能改變模型分數與校對提示。要與舊版比較，請選相容模式和批次 1。</small>
               )}
+              {opt.proof && (
+                <VisualSettings
+                  value={opt.visual}
+                  savedKey={!!setup?.novitaKey}
+                  issue={issue}
+                  change={(visual) => set({ visual })}
+                />
+              )}
               <div className="group">
                 輸出資料夾
                 <button className="path" title={setup?.folder} onClick={folder}>
@@ -603,9 +816,29 @@ function App() {
                           : "有頁面或符號需要核對，請查看驗收報告")}
                     </p>
                   )}
+                  {summary && (
+                    <p>
+                      <span>
+                        {summary.work}
+                        <br />
+                        {summary.usage}
+                      </span>
+                    </p>
+                  )}
+                  {result.visual && (result.visual.error || result.visual.failed > 0) && (
+                    <p className="warn">
+                      視覺複查未全部完成，其他校對結果仍可使用。{result.visual.error}
+                    </p>
+                  )}
                 </>
               )}
-              {!book && !message && (
+              {issue && !busy && !result && (
+                <p className="warn" id="visual-problem">
+                  <CircleAlert size={16} />
+                  {issue.text}
+                </p>
+              )}
+              {!book && !message && !target.external && (
                 <p>
                   <HardDrive size={14} />
                   轉換與快取都留在這部電腦
@@ -638,7 +871,7 @@ function App() {
             ) : (
               <button
                 className="primary"
-                disabled={!book || !!busy || !opt.pages.trim()}
+                disabled={!book || !!busy || !opt.pages.trim() || !!issue}
                 onClick={() => book && start(book, opt)}
               >
                 開始轉換

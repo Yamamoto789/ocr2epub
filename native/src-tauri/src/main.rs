@@ -1,16 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod scheduler;
+mod visual;
 use scheduler::{Reply, Runner};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     io::BufReader,
     path::PathBuf,
     process::Command,
     sync::{Arc, Mutex},
 };
 use tauri::{ipc::Channel, Manager, State};
+use visual::Visual;
 
 #[derive(Clone)]
 struct Desk {
@@ -81,7 +84,8 @@ async fn boot(desk: State<'_, Desk>) -> Reply {
             Value::Null
         };
         let folder = desk.folder.lock().unwrap().clone();
-        Ok(json!({"folder":folder,"mac":cfg!(target_os="macos"),"sample":sample,"capacity":scheduler::capacity()}))
+        Ok(json!({"folder":folder,"mac":cfg!(target_os="macos"),"sample":sample,"capacity":scheduler::capacity(),
+            "novitaKey":visual::has_novita_key()}))
     })
     .await
     .map_err(err)?
@@ -135,6 +139,8 @@ struct Options {
     acceleration: Acceleration,
     #[serde(default = "single")]
     batch: u8,
+    #[serde(default, skip_serializing_if = "Visual::is_off")]
+    visual: Visual,
 }
 
 fn single() -> u8 {
@@ -158,6 +164,10 @@ async fn convert(
     progress: Channel<Value>,
     desk: State<'_, Desk>,
 ) -> Reply {
+    let options = Options {
+        visual: options.visual.check(options.proof)?,
+        ..options
+    };
     let desk = desk.inner().clone();
     let folder = desk.folder.lock().unwrap().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -177,8 +187,8 @@ async fn convert(
     .map_err(err)?
 }
 
-// Keep coordinates and the full report on disk. The
-// interface only needs the snippets that the user can compare to the scan.
+// Keep coordinates and the full report on disk. The interface only needs the snippets that the
+// user can compare to the scan, and which reading suggested what.
 #[derive(Deserialize, serde::Serialize)]
 struct Difference {
     page: u32,
@@ -188,16 +198,48 @@ struct Difference {
     candidate: String,
     category: String,
     lm: Option<Prediction>,
+    /// Text of each differing reading, by the name of the reading.
+    #[serde(default)]
+    options: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    visual: Option<Evidence>,
 }
 
 impl Difference {
     fn priority(&self) -> u8 {
-        match self.lm.as_ref().and_then(|lm| lm.signal.as_deref()) {
+        let level = match self.lm.as_ref().and_then(|lm| lm.signal.as_deref()) {
             Some("ocr_agrees" | "possible_gap") => 0,
             Some("context_only") => 1,
             _ => 2,
+        };
+        match self.visual.as_ref().map(|visual| visual.verdict) {
+            Some(Verdict::Candidate) => 0,
+            // The VLM can invent a prefix or silently change scripts.
+            // An unsupported addition belongs after independently observed disputes.
+            Some(Verdict::New) => 4,
+            Some(Verdict::Other) => level.min(1),
+            Some(Verdict::Original) => level + 1,
+            None => level,
         }
     }
+}
+
+/// What the vision model read at this place. It is evidence for the reader, never an edit.
+#[derive(Deserialize, serde::Serialize)]
+struct Evidence {
+    reading: String,
+    verdict: Verdict,
+    /// Independent OCR families with this reading, including the vision model.
+    weight: u32,
+}
+
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Verdict {
+    Candidate,
+    Original,
+    Other,
+    New,
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -306,6 +348,46 @@ mod tests {
         assert!(model.priority() > row("single", "ocr_agrees").priority());
         assert!(model.priority() > row("single", "possible_gap").priority());
         assert_eq!(serde_json::to_value(model).unwrap()["category"], "model");
+    }
+    #[test]
+    fn visual_evidence_reorders_suggestions_without_hiding_any() {
+        let row = |signal: &str, verdict: Option<&str>| {
+            let mut value = json!({
+                "page":1,"before":"","original":"甲","after":"","candidate":"乙",
+                "category":"single","lm":{"signal":signal},"options":{"tesseract":"乙"}
+            });
+            if let Some(verdict) = verdict {
+                value["visual"] = json!({"reading":"乙","verdict":verdict,"weight":2});
+            }
+            serde_json::from_value::<Difference>(value).unwrap()
+        };
+        let level = |signal, verdict| row(signal, verdict).priority();
+        assert_eq!(level("uncertain", Some("candidate")), 0);
+        assert!(level("uncertain", Some("new")) > level("uncertain", None));
+        assert!(level("uncertain", Some("other")) < level("uncertain", None));
+        assert!(level("uncertain", Some("original")) > level("uncertain", None));
+        // Conflicting evidence stays ahead of places without any signal.
+        assert!(level("ocr_agrees", Some("original")) < level("uncertain", None));
+
+        let value = serde_json::to_value(row("uncertain", Some("candidate"))).unwrap();
+        assert_eq!(
+            value["visual"],
+            json!({"reading":"乙","verdict":"candidate","weight":2})
+        );
+        assert_eq!(value["options"]["tesseract"], "乙");
+        let plain = serde_json::to_value(row("uncertain", None)).unwrap();
+        assert!(plain.get("visual").is_none());
+    }
+    #[test]
+    fn disabled_visual_check_is_not_sent_to_the_engine() {
+        let mut value = json!({"language":"en","engine":"tesseract","title":"test","pages":"all",
+            "force":false,"proof":true,"visual":{"provider":"off"}});
+        let send = |value: &Value| {
+            serde_json::to_value(serde_json::from_value::<Options>(value.clone()).unwrap()).unwrap()
+        };
+        assert!(send(&value).get("visual").is_none());
+        value["visual"] = json!({"provider":"vllm","limit":7});
+        assert_eq!(send(&value)["visual"]["limit"], 7);
     }
     #[test]
     fn options_disallow_custom_destinations() {
