@@ -5,7 +5,7 @@ use ab_glyph::{Font, FontVec};
 use image::{imageops, GrayImage, Luma};
 
 pub struct Symbol {
-    ch: char,
+    pub(super) ch: char,
     bounds: [u32; 4],
 }
 pub fn symbols(data: &str, height: u32) -> Vec<Symbol> {
@@ -157,18 +157,7 @@ impl Fonts {
         old: char,
         new: char,
     ) -> Option<(f32, f32)> {
-        if !(16..=256).contains(&w)
-            || !(16..=256).contains(&h)
-            || w * 2 < h
-            || h * 2 < w
-            || x.checked_add(w)? > img.width()
-            || y.checked_add(h)? > img.height()
-        {
-            return None;
-        }
-        let mut crop = imageops::crop_imm(img, x, y, w, h).to_image();
-        imageops::invert(&mut crop);
-        let scan = normalize(&crop)?;
+        let scan = normalize(&crop_ink(img, [x, y, w, h])?)?;
         let mut scores = self.0.iter().filter_map(|font| {
             let a = render(font, old)?;
             let b = render(font, new)?;
@@ -181,6 +170,51 @@ impl Fonts {
         }
         Some(best)
     }
+}
+
+fn crop_ink(img: &GrayImage, [x, y, w, h]: [u32; 4]) -> Option<GrayImage> {
+    if !(16..=256).contains(&w)
+        || !(16..=256).contains(&h)
+        || w * 2 < h
+        || h * 2 < w
+        || x.checked_add(w)? > img.width()
+        || y.checked_add(h)? > img.height()
+    {
+        return None;
+    }
+    let mut crop = imageops::crop_imm(img, x, y, w, h).to_image();
+    imageops::invert(&mut crop);
+    Some(crop)
+}
+
+// For comparisons between scans, normalize the paper and ink independently
+// in each rectangle. A light impression may never reach the font threshold.
+// Percentiles exclude isolated specks; reject nearly blank backgrounds.
+pub(super) fn scan(img: &GrayImage, bounds: [u32; 4]) -> Option<GrayImage> {
+    let mut crop = crop_ink(img, bounds)?;
+    let mut hist = [0usize; 256];
+    for &v in crop.as_raw() {
+        hist[v as usize] += 1;
+    }
+    let percentile = |pct: usize| {
+        let mut count = 0;
+        hist.iter()
+            .position(|&n| {
+                count += n;
+                count * 100 >= crop.as_raw().len() * pct
+            })
+            .unwrap() as u8
+    };
+    let paper = percentile(15);
+    let ink = percentile(99);
+    let span = ink - paper;
+    if span < 64 {
+        return None;
+    }
+    for v in crop.as_mut() {
+        *v = (u16::from(v.saturating_sub(paper)) * 255 / u16::from(span)).min(255) as u8;
+    }
+    normalize(&crop)
 }
 
 fn render(font: &FontVec, ch: char) -> Option<GrayImage> {
@@ -217,7 +251,7 @@ fn normalize(img: &GrayImage) -> Option<GrayImage> {
     let grid = imageops::resize(&crop, 40, 40, imageops::FilterType::Triangle);
     Some(imageops::blur(&grid, 0.85))
 }
-fn similarity(a: &GrayImage, b: &GrayImage) -> f32 {
+pub(super) fn similarity(a: &GrayImage, b: &GrayImage) -> f32 {
     let (mut aa, mut bb, mut ab) = (0., 0., 0.);
     for (&a, &b) in a.as_raw().iter().zip(b.as_raw()) {
         let (x, y) = (f64::from(a), f64::from(b));
@@ -301,5 +335,25 @@ mod segmentation_tests {
             locate(&base, 4, &symbols(&raw.replace('丁', "天"), 32), '正'),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+    #[test]
+    fn normalize_faded_ink_but_reject_specks_and_low_contrast() {
+        let glyph = |ink| {
+            GrayImage::from_fn(48, 48, |x, y| {
+                Luma([if x % 10 < 3 || y % 10 < 3 { ink } else { 245 }])
+            })
+        };
+        let bounds = [0, 0, 48, 48];
+        let crisp = scan(&glyph(20), bounds).unwrap();
+        let faded = scan(&glyph(150), bounds).unwrap();
+        assert!(similarity(&crisp, &faded) > 0.99);
+        let mut noisy = glyph(232);
+        noisy.put_pixel(30, 20, Luma([0]));
+        assert!(scan(&noisy, bounds).is_none());
     }
 }

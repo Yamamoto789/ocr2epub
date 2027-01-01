@@ -446,16 +446,23 @@ esac
             r#"#!/bin/sh
 request=$(cat)
 printf '%s\n' "$request" >> requests
-correction=
+correction= book= learning=
 case "$request" in
-  *'"autoCorrect":true'*) correction=',"correction":{"checked":9,"applied":2,"file":"/job/corrected.epub"}' ;;
+  *'"bookGlyphs":true'*)
+    learning='OCR2EPUB:{"kind":"progress","stage":"learnGlyphs","current":1,"total":2}'
+    book=',"book":{"samples":40,"characters":12,"compared":3,"applied":1,"vetoed":1}' ;;
+esac
+case "$request" in
+  *'"autoCorrect":true'*) correction=',"correction":{"checked":9,"applied":2,"file":"/job/corrected.epub"'"$book"'}' ;;
 esac
 case "$request" in
   *'"action":"finish"'*)
+    echo "$learning"
     echo 'OCR2EPUB:{"kind":"progress","stage":"glyph","current":1,"total":9}'
     echo 'OCR2EPUB:{"kind":"result","review":3'"$correction"'}' ;;
   *'"deferProof":true'*) echo 'OCR2EPUB:{"kind":"result","file":"/job/book.epub","pages":2,"pdfHash":"digest"}' ;;
   *'"action":"convert"'*)
+    echo "$learning"
     echo 'OCR2EPUB:{"kind":"progress","stage":"glyph","current":1,"total":9}'
     echo 'OCR2EPUB:{"kind":"result","file":"/job/book.epub","review":3'"$correction"'}' ;;
   *) echo 'OCR2EPUB:{"kind":"result"}' ;;
@@ -466,26 +473,33 @@ esac
         fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
         let desk = Runner::new(worker);
         for workers in [1, 2] {
-            for chosen in [true, false] {
+            for (chosen, learn) in [(true, true), (true, false), (false, false)] {
                 let stages = Mutex::new(vec![]);
                 let result = desk
                     .run(
                         json!({"action":"convert","options":{"engine":"tesseract",
                             "language":"zh-Hant","force":true,"proof":true,
-                            "workers":workers,"autoCorrect":chosen}}),
+                            "workers":workers,"autoCorrect":chosen,"bookGlyphs":learn}}),
                         &|event| stages.lock().unwrap().push(event["stage"].clone()),
                     )
                     .unwrap();
-                assert!(stages.into_inner().unwrap().contains(&json!("glyph")));
+                let stages = stages.into_inner().unwrap();
+                assert!(stages.contains(&json!("glyph")));
+                assert_eq!(stages.contains(&json!("learnGlyphs")), learn);
                 assert_eq!(result["file"], "/job/book.epub");
                 assert_eq!(result["review"], 3);
-                let expected = json!({"checked":9,"applied":2,"file":"/job/corrected.epub"});
+                let mut expected = json!({"checked":9,"applied":2,"file":"/job/corrected.epub"});
+                if learn {
+                    expected["book"] = json!({"samples":40,"characters":12,"compared":3,
+                        "applied":1,"vetoed":1});
+                }
                 assert_eq!(result.get("correction"), chosen.then_some(&expected));
                 // Every worker has to know, because positions are recorded while reading pages.
                 let log = home.join("requests");
                 for request in fs::read_to_string(&log).unwrap().lines() {
                     let request: Value = serde_json::from_str(request).unwrap();
                     assert_eq!(request["options"]["autoCorrect"], chosen);
+                    assert_eq!(request["options"]["bookGlyphs"], learn);
                 }
                 fs::remove_file(log).unwrap();
             }

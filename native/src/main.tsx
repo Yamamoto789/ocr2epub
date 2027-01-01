@@ -23,11 +23,14 @@ import "./style.css"
 import icon from "../src-tauri/icons/book.svg"
 import {
   correctable,
+  explainBook,
   explainScores,
   isApplied,
   remaining,
   settle,
+  summarizeBook,
   summarizeCorrection,
+  type BookGlyph,
   type Correction,
   type Glyph,
 } from "./correction"
@@ -59,6 +62,7 @@ type Options = {
   batch: number
   proof: boolean
   autoCorrect: boolean
+  bookGlyphs: boolean
   force: boolean
   visual: Visual
 }
@@ -88,6 +92,7 @@ const labels: Record<string, string> = {
   zoom: "Vision 放大比對",
   compare: "整理校對報告",
   visual: "視覺模型複查",
+  learnGlyphs: "學習本書字形",
   glyph: "比對字形",
 }
 const defaults: Options = {
@@ -97,6 +102,7 @@ const defaults: Options = {
   pages: "all",
   proof: false,
   autoCorrect: false,
+  bookGlyphs: true,
   workers: 0,
   acceleration: "auto",
   batch: 1,
@@ -269,14 +275,30 @@ function VisualSettings({
   )
 }
 
+function BookEvidence({ value }: { value: BookGlyph }) {
+  const { verdict, scores, incomplete } = explainBook(value)
+  return (
+    <>
+      <span>
+        <strong className={value.decision}>{verdict}</strong>
+      </span>
+      <span>{scores}</span>
+      {incomplete && <span className="warn">{incomplete}</span>}
+    </>
+  )
+}
+
 function Review({
   page,
   navigate,
   busy,
+  learned,
 }: {
   page: number
   navigate: (n: number) => void
   busy: boolean
+  /** Whether this conversion also compared shapes from the book itself. */
+  learned: boolean
 }) {
   const [items, setItems] = useState<Difference[]>()
   const [error, setError] = useState("")
@@ -332,6 +354,12 @@ function Review({
           </button>
         </div>
       </div>
+      {shown.some((i) => i.glyph) && (
+        <small className="note">
+          相似度只比較字形，不是正確率。
+          {learned && "本書樣本取自其他頁高把握的辨識結果，也可能有誤。"}
+        </small>
+      )}
       <div className="snippets" key={view + offset}>
         {shown.slice(offset, offset + size).map((item, i) => (
           <button
@@ -378,6 +406,11 @@ function Review({
                     {changed ? "修正依據" : "未自動修正"}　{item.glyph.reason}
                   </span>
                   <span>{explainScores(item.glyph)}</span>
+                  {item.glyph.book ? (
+                    <BookEvidence value={item.glyph.book} />
+                  ) : (
+                    learned && <span>這處沒有比對本書字形</span>
+                  )}
                 </>
               )}
             </small>
@@ -674,6 +707,7 @@ function App() {
             <Review
               page={book.page}
               busy={!!busy}
+              learned={!!correction?.book}
               navigate={(n) => {
                 if (n !== book.page) void load(book.path, n, true)
               }}
@@ -780,9 +814,26 @@ function App() {
                 />
               </label>
               {opt.autoCorrect && (
-                <small className="warn">
-                  仍可能改錯，請逐處對照原頁。校正版 corrected.epub 與紀錄 corrections.json 會放在原檔旁。更換 PDF 後需重新勾選。
-                </small>
+                <>
+                  <label className="switch nested">
+                    <span>
+                      參考本書字形
+                      <small>
+                        {opt.bookGlyphs
+                          ? "學習本書其他頁高把握的字形，與系統字型一併比對，耗時較長"
+                          : "只與系統字型比對"}
+                      </small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={opt.bookGlyphs}
+                      onChange={(e) => set({ bookGlyphs: e.target.checked })}
+                    />
+                  </label>
+                  <small className="warn">
+                    仍可能改錯，請逐處對照原頁。校正版 corrected.epub 與紀錄 corrections.json 會放在原檔旁。更換 PDF 後需重新勾選。
+                  </small>
+                </>
               )}
               <label>
                 校對模型與加速
@@ -901,6 +952,7 @@ function App() {
                       )}
                     </div>
                   )}
+                  {correction?.book && !correction.error && <p>{summarizeBook(correction)}</p>}
                   {correction?.error && (
                     <p className="warn">自動修正未完成，原檔不受影響。{correction.error}</p>
                   )}

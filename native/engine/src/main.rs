@@ -145,9 +145,14 @@ fn finish(
         &scans,
         &mut report,
     );
-    let plan = scanner
-        .capture_boxes
-        .then(|| glyph::inspect(scanner, base, &mut report));
+    let plan = scanner.capture_boxes.then(|| {
+        glyph::inspect(
+            scanner,
+            base,
+            &mut report,
+            (r["options"]["bookGlyphs"].as_bool().unwrap_or(true)).then_some(&scans),
+        )
+    });
     // Validate the files again after long-running inference, before publishing offsets.
     let final_hash = hash(&fs::read(field(r, "path")?)?);
     verify(r, &final_hash)?;

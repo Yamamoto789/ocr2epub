@@ -66,6 +66,12 @@ fn accept(result: &mut Value, parent: &Path) -> Result<Output, String> {
             correction["error"] = json!("校正版檔案無效，沒有套用任何修正。");
         }
     }
+    if !valid {
+        // Shapes from the book cannot support an edit that no copy contains.
+        if let Some(applied) = result.pointer_mut("/correction/book/applied") {
+            *applied = json!(0);
+        }
+    }
     Ok(Output {
         folder,
         corrected: valid.then_some(copy),
@@ -183,6 +189,9 @@ struct Options {
     proof: bool,
     #[serde(default, rename = "autoCorrect")]
     auto_correct: bool,
+    /// Also compare shapes learned from other pages. Only matters together with `auto_correct`.
+    #[serde(default = "yes", rename = "bookGlyphs")]
+    book_glyphs: bool,
     #[serde(default)]
     workers: u8,
     #[serde(default)]
@@ -197,12 +206,18 @@ fn single() -> u8 {
     1
 }
 
+fn yes() -> bool {
+    true
+}
+
 impl Options {
     /// Apply the rules of the interface again, so the engine never depends on it.
     fn check(self) -> Result<Self, String> {
         let chinese = matches!(self.language.as_str(), "zh-Hant" | "zh-Hans");
+        let auto_correct = self.auto_correct && self.proof && chinese;
         Ok(Self {
-            auto_correct: self.auto_correct && self.proof && chinese,
+            auto_correct,
+            book_glyphs: self.book_glyphs && auto_correct,
             visual: self.visual.check(self.proof)?,
             ..self
         })
@@ -306,9 +321,30 @@ enum Verdict {
 struct Glyph {
     status: GlyphStatus,
     reason: String,
-    /// Similarity from 0 to 1, not a probability of being correct.
+    /// Similarity to the system font from 0 to 1, not a probability of being correct.
     original_score: Option<f64>,
     candidate_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    book: Option<BookGlyph>,
+}
+
+/// Comparison with the same characters on other pages of this book.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BookGlyph {
+    original_samples: u32,
+    candidate_samples: u32,
+    original_score: Option<f64>,
+    candidate_score: Option<f64>,
+    decision: BookDecision,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum BookDecision {
+    Support,
+    Veto,
+    Inconclusive,
 }
 
 #[derive(PartialEq, Deserialize, serde::Serialize)]
@@ -549,6 +585,24 @@ mod tests {
         }
         assert_eq!(sent("en", true, Some(true)), false);
     }
+    #[test]
+    fn book_shapes_are_on_for_corrections_unless_declined() {
+        let sent = |correct: bool, choice: Option<bool>| {
+            let mut value = json!({"language":"zh-Hant","engine":"tesseract","title":"test",
+                "pages":"all","force":true,"proof":true,"autoCorrect":correct});
+            if let Some(choice) = choice {
+                value["bookGlyphs"] = json!(choice);
+            }
+            let options: Options = serde_json::from_value(value).unwrap();
+            serde_json::to_value(options.check().unwrap()).unwrap()["bookGlyphs"].clone()
+        };
+        assert_eq!(sent(true, None), true);
+        assert_eq!(sent(true, Some(true)), true);
+        assert_eq!(sent(true, Some(false)), false);
+        for choice in [None, Some(true), Some(false)] {
+            assert_eq!(sent(false, choice), false);
+        }
+    }
 
     /// A conversion result in a new folder. `book` names the original.
     fn converted(test: &str, book: &str) -> (PathBuf, PathBuf, Value) {
@@ -557,7 +611,8 @@ mod tests {
         std::fs::create_dir_all(job.join("proof")).unwrap();
         std::fs::write(job.join(book), "original").unwrap();
         let result = json!({"folder":job,"file":job.join(book),"review":2,
-            "correction":{"checked":5,"applied":1,"file":job.join(CORRECTED)}});
+            "correction":{"checked":5,"applied":1,"file":job.join(CORRECTED),
+                "book":{"samples":40,"characters":12,"compared":3,"applied":1,"vetoed":1}}});
         (parent, job, result)
     }
 
@@ -573,6 +628,11 @@ mod tests {
             assert_eq!(result["file"], json!(job.join("book.epub")));
             let correction = &result["correction"];
             assert!(correction["file"].is_null() && correction["applied"] == 0);
+            // What was learned stays true. Only the claim about the copy does not.
+            assert_eq!(
+                correction["book"],
+                json!({"samples":40,"characters":12,"compared":3,"applied":0,"vetoed":1})
+            );
             correction["error"].as_str().unwrap().to_owned()
         };
         assert!(refuse(&|_| {}).contains("無效"), "missing file");
@@ -631,6 +691,8 @@ mod tests {
         for correction in [
             None,
             Some(json!({"checked":5,"applied":0,"file":null})),
+            Some(json!({"checked":5,"applied":0,"file":null,
+                "book":{"samples":0,"characters":0,"compared":0,"applied":0,"vetoed":0}})),
             Some(json!({"checked":0,"applied":0,"file":null,"error":"無法讀取字型"})),
         ] {
             result.as_object_mut().unwrap().remove("correction");
@@ -692,6 +754,45 @@ mod tests {
         assert_eq!(items[1]["glyph"], review);
 
         report(vec![row(json!({"status":"maybe","reason":""}))]);
+        assert!(load(None).is_err());
+
+        // Evidence from the book reaches the interface unchanged, including missing samples.
+        let with = |glyph: &Value, book: Value| {
+            let mut glyph = glyph.clone();
+            glyph["book"] = book;
+            glyph
+        };
+        let support = with(
+            &applied,
+            json!({"originalSamples":7,"candidateSamples":3,"originalScore":0.38,
+                "candidateScore":0.96,"decision":"support"}),
+        );
+        let veto = with(
+            &review,
+            json!({"originalSamples":7,"candidateSamples":3,"originalScore":0.95,
+                "candidateScore":0.52,"decision":"veto"}),
+        );
+        let incomplete = with(
+            &review,
+            json!({"originalSamples":1,"candidateSamples":0,"originalScore":0.9,
+                "candidateScore":null,"decision":"inconclusive"}),
+        );
+        report(vec![
+            row(support.clone()),
+            row(veto.clone()),
+            row(incomplete.clone()),
+        ]);
+        let items = load(Some(job.join(CORRECTED))).unwrap();
+        assert_eq!(items[0]["glyph"], support);
+        assert_eq!(items[1]["glyph"], veto);
+        assert_eq!(items[2]["glyph"], incomplete);
+        let items = load(None).unwrap();
+        assert_eq!(items[0]["glyph"]["status"], "review");
+        assert_eq!(items[0]["glyph"]["book"], support["book"]);
+
+        let mut unknown = support;
+        unknown["book"]["decision"] = json!("certain");
+        report(vec![row(unknown)]);
         assert!(load(None).is_err());
         std::fs::remove_dir_all(parent).unwrap();
     }

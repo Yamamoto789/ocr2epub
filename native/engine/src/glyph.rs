@@ -1,5 +1,6 @@
 //! Optional local verification and a separate, auditable corrected edition.
 //! Source offsets and all existing proof/acceptance hashes refer to the original.
+mod library;
 mod shape;
 use crate::{bert::single_chinese, book, field, hash, ocr::Scanner, progress, Pages};
 use anyhow::{ensure, Context, Result};
@@ -64,11 +65,17 @@ fn decisive(original: f32, candidate: f32) -> bool {
     candidate >= 0.85 && candidate - original >= 0.08
 }
 pub struct Plan {
+    book: Option<Value>,
     checked: usize,
     edits: BTreeMap<usize, Vec<usize>>,
 }
 
-pub fn inspect(scanner: &mut Scanner, base: &Pages, report: &mut Value) -> Plan {
+pub fn inspect(
+    scanner: &mut Scanner,
+    base: &Pages,
+    report: &mut Value,
+    scans: Option<&BTreeMap<String, Pages>>,
+) -> Plan {
     let issues = report["issues"].as_array_mut().expect("proof issues");
     let mut pages = BTreeMap::<usize, Vec<usize>>::new();
     for (j, i) in issues.iter().enumerate() {
@@ -78,8 +85,10 @@ pub fn inspect(scanner: &mut Scanner, base: &Pages, report: &mut Value) -> Plan 
     }
     let mut plan = Plan {
         checked: 0,
+        book: None,
         edits: BTreeMap::new(),
     };
+    let library = scans.map(|v| library::Library::learn(scanner, base, v, issues));
     let mut fonts = None;
     for (idx, (n, text)) in base.iter().enumerate() {
         progress("glyph", idx + 1, base.len());
@@ -115,24 +124,42 @@ pub fn inspect(scanner: &mut Scanner, base: &Pages, report: &mut Value) -> Plan 
                 {
                     glyph["box400dpi"] = json!(bounds);
                     glyph["reason"] = json!("字框品質不足或缺少可用字型");
-                    if let Some((a, b)) = fonts
+                    let scores = fonts
                         .get_or_insert_with(shape::Fonts::load)
-                        .compare(img, bounds, old, new)
-                    {
+                        .compare(img, bounds, old, new);
+                    let mut apply = false;
+                    if let Some((a, b)) = scores {
                         glyph["originalScore"] = json!(a);
                         glyph["candidateScore"] = json!(b);
                         glyph["reason"] = json!("候選字形未明顯勝出");
                         if decisive(a, b) {
-                            glyph["status"] = json!("applied");
+                            apply = true;
                             glyph["reason"] = json!("OCR、語境與原頁字形一致");
-                            plan.edits.entry(*n).or_default().push(j);
                         }
+                    }
+                    if let Some(lib) = &library {
+                        if let Some(ink) = shape::scan(img, bounds) {
+                            let evidence = lib.compare(*n, &ink, old, new, scores);
+                            if evidence["decision"] == "support" {
+                                apply = true;
+                                glyph["reason"] = json!("OCR、語境與書內至少三頁的字形一致");
+                            } else if evidence["decision"] == "veto" {
+                                apply = false;
+                                glyph["reason"] = json!("書內樣本也支持原字，保留原文");
+                            }
+                            glyph["book"] = evidence;
+                        }
+                    }
+                    if apply {
+                        glyph["status"] = json!("applied");
+                        plan.edits.entry(*n).or_default().push(j);
                     }
                 }
             }
             i["glyph"] = glyph;
         }
     }
+    plan.book = library.map(|lib| lib.summary(issues));
     plan
 }
 
@@ -175,6 +202,9 @@ fn write(
         .collect();
     let mut log = json!({"version":1,"pdfHash":r["pdfHash"],"epubHash":r["epubHash"],"textHash":r["textHash"],
         "checked":plan.checked,"applied":edits.len(),"edits":edits,"correctedHash":null});
+    if let Some(book) = &plan.book {
+        log["book"] = book.clone();
+    }
     let stage = tempfile::tempdir_in(dir)?;
     let copy = stage.path().join("corrected.epub");
     if !edits.is_empty() {
@@ -225,7 +255,11 @@ fn write(
         }
         Some(out)
     };
-    Ok(json!({"checked":plan.checked,"applied":edits.len(),"file":file}))
+    let mut summary = json!({"checked":plan.checked,"applied":edits.len(),"file":file});
+    if let Some(book) = &plan.book {
+        summary["book"] = book.clone();
+    }
+    Ok(summary)
 }
 
 pub fn publish(
@@ -297,6 +331,7 @@ mod tests {
         let base = vec![(1, "🌿天氣晴期去散步".to_string()), (2, String::new())];
         let mut plan = Plan {
             checked: 1,
+            book: None,
             edits: BTreeMap::from([(1, vec![0])]),
         };
         let result = corrected_pages(&base, &[item()], &plan).unwrap();
@@ -343,6 +378,7 @@ mod output_tests {
         let mut report = json!({"issues":[{"page":1,"start":3,"original":"期","candidate":"朗","glyph":{"status":"applied"}}]});
         let plan = || Plan {
             checked: 1,
+            book: None,
             edits: BTreeMap::from([(1, vec![0])]),
         };
         let result = publish(&r, &scanner, dir, &base, &mut report, plan());
