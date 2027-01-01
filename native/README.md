@@ -14,9 +14,9 @@ Next 是可與 v0.4.0 並存的 Tauri 2 桌面版。正式建置會將 React 與
 ## 硬體加速
 
 - 「硬體加速」預設為「自動」。PDFium 的 BGRA 像素直接轉成灰階，免去中間 RGB 緩衝區的重排。Apple Silicon 使用 NEON，Windows x64 使用 AVX2 或 SSE2，沒有適用的指令集時使用通用轉換。預覽和 EPUB 內的彩色原頁維持原處理方式。
-- macOS 的中文 BERT 在記憶體內拆分固定版本的 ONNX 模型。編碼器照常處理整個上下文，最後一層只對需要預測的位置使用 Apple Accelerate 矩陣乘法。Windows 的 BERT 預設走 ONNX Runtime CPU。這些設定不保證使用 GPU 或神經網路引擎。Apple Vision 仍由作業系統自行調度。
+- macOS 的中文 BERT 在記憶體內拆分固定版本的 ONNX 模型。編碼器照常處理整個上下文，最後一層只對需要預測的位置使用 Apple Accelerate 矩陣乘法。Apple Silicon 的編碼器最多使用 4 條執行緒。Windows 的 BERT 預設使用 ONNX Runtime CPU，在最後一層矩陣乘法之前以 GatherND 取出要預測的位置，省去其餘位置的詞表計算。這些設定不保證使用 GPU 或神經網路引擎。Apple Vision 仍由作業系統自行調度。
 - 「相容模式」採用通用灰階轉換與完整的 CPU 模型。若要對照 alpha.3，使用此模式和批次 1。兩種模式的浮點數可能有差異，中文模型快取依推理後端與批次分開。報告的 `summary.model.backend` 表示評分方式。校對只會提供候選，原文不會被模型改寫。
-- 引擎程序讀取 `OCR2EPUB_ACCEL`。排程器會把明確指定的 `options.acceleration`（`auto` 或 `cpu`）傳給所有工作程序。僅供開發測試的 `coreml`（Mac）及 `directml`（Windows）需從命令列設定環境變數並省略該欄位，且需相容的 ONNX Runtime。Windows 測試包不含 DirectML。若指定的執行提供者無法載入，校對會顯示錯誤。預設不選這兩個實驗後端。
+- 引擎程序讀取 `OCR2EPUB_ACCEL`。排程器會把明確指定的 `options.acceleration`（`auto` 或 `cpu`）傳給所有工作程序。命令列可用 `masked` 在 Mac 驗證 Windows 使用的局部詞表計算。僅供開發測試的 `coreml`（Mac）及 `directml`（Windows）需從命令列設定環境變數並省略該欄位，且需相容的 ONNX Runtime。Windows 測試包不含 DirectML。若指定的執行提供者無法載入，校對會顯示錯誤。預設不選這兩個實驗後端。
 
 ## 並行處理與模型精度
 
@@ -24,6 +24,8 @@ Next 是可與 v0.4.0 並存的 Tauri 2 桌面版。正式建置會將 React 與
 - 開啟「重新辨識文字」並選 Tesseract 時，Rust 先把所選頁碼交錯分給不同程序，每個程序獨立開啟 PDF 並重用自己的 Tesseract 實例。智慧選字會逐頁檢查內嵌文字層再決定是否進行 OCR，避免預先辨識不需要的頁面。
 - 啟用多輪校對時，Rust 會在 EPUB 產生後並行安排 Tesseract 300 和 400 DPI、選用的 Vision 360 DPI 及 BERT。Vision 288 DPI 會優先重用轉檔結果。含內嵌文字頁的書會將缺少的 288 DPI 辨識也排入並行工作。多程序進度按各工作完成比例加總，並非預計剩餘時間。各程序先驗證快取，僅重算缺少或無效的資料。最後依頁序驗證快取、補跑遺漏或失敗的頁面並產生報告。若校對仍失敗，可保留已轉好的 EPUB。
 - 「BERT 批次大小」只在中文多輪校對顯示。預設 1 讓每組遮罩獨立推理。2 至 4 將同一個文字視窗內的多組遮罩合併推理。量化模型的輸出可能改變，亦可能耗用更多記憶體或變慢。不同批次大小各自快取。桌面版由視窗設定決定。
+- 詞表評分使用分塊最大值與快速指數求和。若機率的誤差範圍跨越六位小數的捨入邊界，就按原始順序重新計算指數和。維持第一個最高分詞條勝出的規則。
+- 漏字預測與逐字評分分開快取。每次校對仍會比對各輪辨識，只重算文字有改動、快取損壞或尚未預測的漏字位置。快取命中不會沿用舊的 OCR 投票結果。若要徹底刪除某本書的模型快取，漏字快取位於同一個模型快取目錄的 `gaps` 子目錄。
 - 若要測量首次速度，請使用新目錄。若要測量重跑，保持 PDF、書名、辨識設定及快取目錄不變。校對報告的 scans 記錄各輪的文字頁數。下方基準程式的 preparation 則列出預先執行的各項工作與耗時。並行工作時間彼此重疊，請用最末筆 elapsed 作為全程秒數。
 
 ## 程式邊界
@@ -54,6 +56,15 @@ cargo test --locked --release --features custom-protocol --manifest-path src-tau
 
 ```sh
 cargo test --release --locked --manifest-path engine/Cargo.toml pdf::luma -- --include-ignored --nocapture --test-threads=1
+```
+
+以同一套已打包的模型與執行階段驗證 BERT。將 `OCR2EPUB_TEST_RESOURCES` 設為引擎資源目錄。以下指令使用 POSIX shell，Windows 可用 PowerShell 設定相同環境變數。第一項測試涵蓋標準與批次推理、缺字、損壞的快取及捨入邊界，第二項比較完整與局部詞表計算路徑的參考輸出。
+
+```sh
+cargo test --release --locked --manifest-path engine/Cargo.toml bert:: -- --include-ignored --test-threads=1 --nocapture
+for mode in cpu masked; do
+  OCR2EPUB_ACCEL="$mode" cargo test --release --locked --manifest-path engine/Cargo.toml real_model -- --ignored
+done
 ```
 
 ### 準備離線依賴

@@ -1,12 +1,16 @@
 //! Split the pinned ONNX graph immediately before its final vocabulary projection.
 //! The transformer and its dynamic quantization still see every input token. Only
 //! the requested rows of the last, independent linear layer need scores.
-use anyhow::{ensure, Context, Result};
+#[cfg(target_os = "macos")]
+use anyhow::Context;
+use anyhow::{ensure, Result};
 use prost::{bytes::Bytes, Message};
 use std::path::Path;
 
+#[cfg(target_os = "macos")]
 const WIDTH: usize = 768;
-const VOCAB: usize = 21_128;
+const VOCAB: usize = super::VOCABULARY;
+#[cfg(target_os = "macos")]
 const EMB: &str = "bert.embeddings.word_embeddings.weight";
 const HIDDEN: &str = "/cls/predictions/transform/LayerNorm/Add_1_output_0";
 
@@ -36,9 +40,16 @@ struct Graph {
 }
 #[derive(Message)]
 struct Node {
+    #[prost(string, repeated, tag = "1")]
+    inputs: Vec<String>,
+    #[prost(string, repeated, tag = "2")]
+    outputs: Vec<String>,
     #[prost(string, tag = "3")]
     name: String,
+    #[prost(string, tag = "4")]
+    op: String,
 }
+#[cfg(target_os = "macos")]
 #[derive(Message)]
 struct Tensor {
     #[prost(float, repeated, tag = "4")]
@@ -82,10 +93,76 @@ struct Dimension {
     param: Option<String>,
 }
 
+/// Portable CPU path. Add a GatherND before the pinned decoder MatMul so
+/// ONNX Runtime projects only the requested [batch, column] pairs. Keep all
+/// earlier dynamic quantization, and the original weights, bias and opset.
+pub(super) fn masked_graph(path: &Path) -> Result<Vec<u8>> {
+    let mut model = Model::decode(Bytes::from(std::fs::read(path)?))?;
+    let graph = &mut model.graph;
+    let named = |param: &str| Dimension {
+        size: None,
+        param: Some(param.into()),
+    };
+    let fixed = |size| Dimension {
+        size: Some(size),
+        param: None,
+    };
+    ensure!(
+        graph.outputs.len() == 1 && graph.inputs.len() == 3,
+        "Unexpected model interface"
+    );
+    let output = &mut graph.outputs[0];
+    let dims = &mut output.ty.tensor.shape.dim;
+    ensure!(
+        output.name == "logits" && dims.len() == 3 && dims[2].size == Some(VOCAB as i64),
+        "Unknown logits shape"
+    );
+    *dims = vec![named("masked_count"), fixed(VOCAB as i64)];
+    let positions = Value {
+        name: "masked_positions".into(),
+        ty: Type {
+            tensor: TensorType {
+                elem: 7, // ONNX INT64
+                shape: Shape {
+                    dim: vec![named("masked_count"), fixed(2)],
+                },
+            },
+        },
+    };
+    graph.inputs.push(positions.encode_to_vec().into());
+    for i in 0..graph.nodes.len() {
+        let mut node = Node::decode(graph.nodes[i].clone())?;
+        if node.name != "/cls/predictions/decoder/MatMul" {
+            continue;
+        }
+        ensure!(
+            node.op == "MatMul" && node.inputs.len() == 2 && node.inputs[0] == HIDDEN,
+            "Unexpected projection"
+        );
+        node.inputs[0] = "masked_hidden".into();
+        let select = Node {
+            inputs: vec![HIDDEN.into(), positions.name],
+            outputs: vec![node.inputs[0].clone()],
+            name: "SelectMasked".into(),
+            op: "GatherND".into(),
+        };
+        graph.nodes[i] = node.encode_to_vec().into();
+        graph.nodes.insert(i, select.encode_to_vec().into());
+        return Ok(model.encode_to_vec());
+    }
+    anyhow::bail!("Missing decoder projection")
+}
+
+#[cfg(target_os = "macos")]
 pub(super) struct Decoder {
     weights: Vec<f32>,
     bias: Vec<f32>,
+    // Reuse the projection buffers across masks, windows and pages. SGEMM
+    // overwrites every output element because beta is zero.
+    rows: Vec<f32>,
+    logits: Vec<f32>,
 }
+#[cfg(target_os = "macos")]
 impl Decoder {
     pub(super) fn split(path: &Path) -> Result<(Vec<u8>, Self)> {
         let mut model = Model::decode(Bytes::from(std::fs::read(path)?))?;
@@ -149,11 +226,19 @@ impl Decoder {
             .iter()
             .map(|&v| (i32::from(v) - z) as f32 * s)
             .collect();
-        Ok((model.encode_to_vec(), Self { weights, bias }))
+        Ok((
+            model.encode_to_vec(),
+            Self {
+                weights,
+                bias,
+                rows: Vec::new(),
+                logits: Vec::new(),
+            },
+        ))
     }
 
     pub(super) fn project(
-        &self,
+        &mut self,
         hidden: &[f32],
         width: usize,
         cells: &[(usize, usize)],
@@ -163,7 +248,9 @@ impl Decoder {
             !cells.is_empty() && cells.len() <= i32::MAX as usize,
             "Invalid cell count"
         );
-        let mut rows = Vec::with_capacity(cells.len() * WIDTH);
+        let rows = &mut self.rows;
+        rows.clear();
+        rows.reserve(cells.len() * WIDTH);
         for &(r, c) in cells {
             ensure!(
                 r < hidden.len() / WIDTH / width && c < width,
@@ -172,7 +259,8 @@ impl Decoder {
             let start = (r * width + c) * WIDTH;
             rows.extend_from_slice(&hidden[start..start + WIDTH]);
         }
-        let mut out = vec![0f32; cells.len() * VOCAB];
+        let out = &mut self.logits;
+        out.resize(cells.len() * VOCAB, 0.);
         // Row-major input [masked, 768] times transposed embeddings [21128, 768].
         // All three buffers have checked dimensions and remain live for this synchronous call.
         unsafe {
@@ -202,6 +290,7 @@ impl Decoder {
         Ok(())
     }
 }
+#[cfg(target_os = "macos")]
 #[link(name = "Accelerate", kind = "framework")]
 extern "C" {
     fn cblas_sgemm(

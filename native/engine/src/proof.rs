@@ -119,8 +119,9 @@ pub fn run(
         let (scored, found) = match scorer.as_mut() {
             Some(scorer) => {
                 let scores = scorer.page(number, text)?;
-                let mut gap = |offset| scorer.gap(text, offset);
-                let found = analyze_page(number, text, &texts, &terms, &scores, Some(&mut gap))?;
+                let found = scorer.with_gaps(number, text, |gap| {
+                    analyze_page(number, text, &texts, &terms, &scores, Some(gap))
+                })?;
                 (scores.len(), found)
             }
             None => (0, analyze_page(number, text, &texts, &terms, &[], None)?),

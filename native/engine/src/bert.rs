@@ -1,16 +1,17 @@
-//! Local CPU masked-language scoring. No provider, network or generated rewrite.
+//! Local masked-language scoring. No network or generated rewrite.
 //!
 //! Port of `src/ocr2epub/local_lm.py`. A score is evidence for review only, never an edit.
 //! All offsets count characters of the page text, not bytes.
 
-#[cfg(target_os = "macos")]
 mod accelerate;
 mod cache;
 mod onnx;
+mod softmax;
 
 pub(crate) fn backend() -> &'static str {
     match std::env::var("OCR2EPUB_ACCEL").as_deref() {
         Ok("cpu") => "cpu",
+        Ok("masked") => "masked",
         #[cfg(target_os = "macos")]
         Ok("coreml") => "coreml",
         #[cfg(windows)]
@@ -18,7 +19,7 @@ pub(crate) fn backend() -> &'static str {
         #[cfg(target_os = "macos")]
         _ => "accelerate",
         #[cfg(not(target_os = "macos"))]
-        _ => "cpu",
+        _ => "masked",
     }
 }
 
@@ -134,21 +135,8 @@ impl Vocabulary {
 
     /// Return the index and rounded probability of the best token.
     fn best(&self, logits: &[f32]) -> Result<(usize, f64)> {
-        ensure!(
-            logits.len() == self.tokens.len() && logits.iter().all(|value| value.is_finite()),
-            "Invalid model output"
-        );
-        let mut top = 0;
-        for (index, value) in logits.iter().enumerate() {
-            if *value > logits[top] {
-                top = index;
-            }
-        }
-        let total: f64 = logits
-            .iter()
-            .map(|value| f64::from(value - logits[top]).exp())
-            .sum();
-        Ok((top, round(1.0 / total, 6)))
+        ensure!(logits.len() == self.tokens.len(), "Invalid model output");
+        softmax::best(logits).context("Invalid model output")
     }
 }
 
@@ -342,8 +330,41 @@ impl<'a> Scorer<'a> {
         cache::write(&self.path(number), &key(text), scores).unwrap();
     }
 
-    pub(crate) fn gap(&mut self, text: &[char], offset: usize) -> Result<Gap> {
-        self.model()?.predict_gap(text, offset)
+    /// Open at most one insertion cache per page. Decisions about which
+    /// predictions are supported by OCR are recomputed for every report.
+    pub(crate) fn with_gaps<T>(
+        &mut self,
+        number: usize,
+        text: &[char],
+        analyze: impl FnOnce(&mut dyn FnMut(usize) -> Result<Gap>) -> Result<T>,
+    ) -> Result<T> {
+        let path = self
+            .folder
+            .join("gaps")
+            .join(format!("page-{number:06}.json"));
+        let key = format!(
+            "gap-v1-{GAP_CONTEXT}-{number}-{}-{}",
+            self.folder
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy(),
+            key(text)
+        );
+        let mut gaps = cache::read_gaps(&path, &key, text.len()).unwrap_or_default();
+        let mut dirty = false;
+        let result = analyze(&mut |offset| {
+            if let Some(gap) = gaps.get(&offset) {
+                return Ok(gap.clone());
+            }
+            let gap = self.model()?.predict_gap(text, offset)?;
+            gaps.insert(offset, gap.clone());
+            dirty = true;
+            Ok(gap)
+        })?;
+        if dirty {
+            cache::write_gaps(&path, &key, gaps)?;
+        }
+        Ok(result)
     }
 }
 
@@ -536,6 +557,47 @@ mod tests {
         assert!(model.predict_gap(&text, text.len() + 1).is_err());
         model.predict_gap(&['甲'; 100], 50).unwrap();
         assert_eq!(shapes.borrow().last(), Some(&(1, 2 * GAP_CONTEXT + 3)));
+    }
+
+    #[test]
+    fn gap_cache_is_lazy_and_bound_to_page_text_and_offsets() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = chars("甲乙丙");
+        let (network, calls) = fake(false);
+        let mut s = Scorer::with_loader(dir.path(), "a", 1, || unreachable!()).unwrap();
+        s.model = Some(network);
+        s.with_gaps(1, &text, |_| Ok(())).unwrap();
+        let file = s.folder.join("gaps/page-000001.json");
+        assert!(!file.exists());
+        let expected = s.with_gaps(1, &text, |get| get(3)).unwrap();
+        let mut warm = Scorer::with_loader(dir.path(), "a", 1, || unreachable!()).unwrap();
+        assert_eq!(warm.with_gaps(1, &text, |get| get(3)).unwrap(), expected);
+        s.with_gaps(1, &text, |get| {
+            get(3)?;
+            get(1)?;
+            get(1)
+        })
+        .unwrap();
+        assert_eq!(calls.borrow().len(), 2);
+        s.with_gaps(2, &text, |get| get(1)).unwrap();
+        s.with_gaps(1, &chars("甲乙丁"), |get| get(1)).unwrap();
+        assert_eq!(calls.borrow().len(), 4);
+        let mut invalid: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        invalid["gaps"]["1"]["top"] = serde_json::json!("壞");
+        std::fs::write(file, invalid.to_string()).unwrap();
+        s.with_gaps(1, &chars("甲乙丁"), |get| get(1)).unwrap();
+        assert_eq!(calls.borrow().len(), 5);
+    }
+
+    #[test]
+    fn logits_must_cover_the_vocabulary() {
+        let vocabulary = fake(false).0.vocabulary;
+        assert_eq!(vocabulary.best(&[0.0; 8]).unwrap(), (0, 0.125));
+        for size in [0, 7, 9] {
+            let error = vocabulary.best(&vec![0.0; size]).unwrap_err();
+            assert_eq!(error.to_string(), "Invalid model output");
+        }
     }
 
     #[test]

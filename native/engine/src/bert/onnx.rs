@@ -29,11 +29,22 @@ const LIBRARY: &str = if cfg!(windows) {
 } else {
     "libonnxruntime.so"
 };
-/// Same as the Python implementation, so both use a comparable share of the processor.
-const THREADS: usize = 3;
+// On M1 four threads outperformed higher counts for these short windows.
+// Cap at available parallelism and keep the prior limit for other targets.
+fn threads() -> usize {
+    let max = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && super::backend() == "accelerate"
+    {
+        4
+    } else {
+        3
+    };
+    std::thread::available_parallelism().map_or(max, |n| n.get().min(max))
+}
 
 pub(super) struct Session {
     runtime: OrtSession,
+    masked: bool,
     #[cfg(target_os = "macos")]
     decoder: Option<super::accelerate::Decoder>,
 }
@@ -80,7 +91,7 @@ fn start(library: &str, model: &Path) -> Result<Session> {
         .map_err(failed)?;
     let build = || {
         OrtSession::builder()
-            .and_then(|builder| builder.with_intra_threads(THREADS))
+            .and_then(|builder| builder.with_intra_threads(threads()))
             .map_err(failed)
     };
     #[cfg(target_os = "macos")]
@@ -89,7 +100,18 @@ fn start(library: &str, model: &Path) -> Result<Session> {
         let runtime = build()?.commit_from_memory(&bytes).map_err(failed)?;
         return Ok(Session {
             runtime,
+            masked: false,
             decoder: Some(decoder),
+        });
+    }
+    if super::backend() == "masked" {
+        let bytes = super::accelerate::masked_graph(model)?;
+        let runtime = build()?.commit_from_memory(&bytes).map_err(failed)?;
+        return Ok(Session {
+            runtime,
+            masked: true,
+            #[cfg(target_os = "macos")]
+            decoder: None,
         });
     }
     let builder = build()?;
@@ -120,6 +142,7 @@ fn start(library: &str, model: &Path) -> Result<Session> {
         builder
     };
     Ok(Session {
+        masked: false,
         runtime: builder.commit_from_file(model).map_err(failed)?,
         #[cfg(target_os = "macos")]
         decoder: None,
@@ -138,6 +161,35 @@ impl Network for Session {
         let tensor = |values: Vec<i64>| Tensor::from_array(([rows, width], values)).map_err(failed);
         let (ids, attention) = (tensor(ids)?, tensor(vec![1; size])?);
         let segments = tensor(vec![0; size])?;
+        if self.masked {
+            ensure!(
+                !cells.is_empty() && cells.iter().all(|&(r, c)| r < rows && c < width),
+                "Invalid mask positions"
+            );
+            let pairs: Vec<i64> = cells
+                .iter()
+                .flat_map(|&(r, c)| [r as i64, c as i64])
+                .collect();
+            let indices = Tensor::from_array(([cells.len(), 2], pairs)).map_err(failed)?;
+            let outputs = self
+                .runtime
+                .run(ort::inputs![
+                    "input_ids" => ids,
+                    "attention_mask" => attention,
+                    "token_type_ids" => segments,
+                    "masked_positions" => indices,
+                ])
+                .map_err(failed)?;
+            let (shape, logits) = outputs[0].try_extract_tensor::<f32>().map_err(failed)?;
+            ensure!(
+                shape[..] == [cells.len() as i64, super::VOCABULARY as i64],
+                "Invalid masked output"
+            );
+            for row in logits.chunks_exact(super::VOCABULARY) {
+                read(row)?;
+            }
+            return Ok(());
+        }
         let outputs = self
             .runtime
             .run(ort::inputs![
@@ -147,7 +199,7 @@ impl Network for Session {
             ])
             .map_err(failed)?;
         #[cfg(target_os = "macos")]
-        if let Some(decoder) = &self.decoder {
+        if let Some(decoder) = &mut self.decoder {
             let (shape, hidden) = outputs[0].try_extract_tensor::<f32>().map_err(failed)?;
             ensure!(
                 shape[..] == [rows as i64, width as i64, 768],
