@@ -15,6 +15,8 @@ Next 是可與 v0.4.0 並存的 Tauri 2 桌面版。正式建置會將 React 與
 
 - 「硬體加速」預設為「自動」。PDFium 的 BGRA 像素直接轉成灰階，免去中間 RGB 緩衝區的重排。Apple Silicon 使用 NEON，Windows x64 使用 AVX2 或 SSE2，沒有適用的指令集時使用通用轉換。預覽和 EPUB 內的彩色原頁維持原處理方式。
 - macOS 的中文 BERT 在記憶體內拆分固定版本的 ONNX 模型。編碼器照常處理整個上下文，最後一層只對需要預測的位置使用 Apple Accelerate 矩陣乘法。Apple Silicon 的編碼器最多使用 4 條執行緒。Windows 的 BERT 預設使用 ONNX Runtime CPU，在最後一層矩陣乘法之前以 GatherND 取出要預測的位置，省去其餘位置的詞表計算。這些設定不保證使用 GPU 或神經網路引擎。Apple Vision 仍由作業系統自行調度。
+- 預設的 `accelerate` 和 `masked` 後端將固定模型的 12 層自注意力改用 ONNX Runtime 的 `QAttention`。引擎在記憶體內按查詢、鍵、值的順序合併權重、偏置、每個輸出通道的量化比例與零點。各列等長且沒有補位，因此可省略全為零的注意力偏置。校對用的遮罩字仍會送進模型，所有上下文和 12 層都保留。磁碟上的模型檔不變。
+- 設定 `OCR2EPUB_ENCODER=standard` 可在相同後端、相同批次下切回上一版編碼器，方便測速或使用缺少 `QAttention` 的執行階段。兩版分別使用 v2 和 v1 快取，升級後首次使用新版需要重新評分。相容模式、Core ML 和 DirectML 仍走原始模型。
 - 「相容模式」採用通用灰階轉換與完整的 CPU 模型。若要對照 alpha.3，使用此模式和批次 1。兩種模式的浮點數可能有差異，中文模型快取依推理後端與批次分開。報告的 `summary.model.backend` 表示評分方式。校對只會提供候選，原文不會被模型改寫。
 - 引擎程序讀取 `OCR2EPUB_ACCEL`。排程器會把明確指定的 `options.acceleration`（`auto` 或 `cpu`）傳給所有工作程序。命令列可用 `masked` 在 Mac 驗證 Windows 使用的局部詞表計算。僅供開發測試的 `coreml`（Mac）及 `directml`（Windows）需從命令列設定環境變數並省略該欄位，且需相容的 ONNX Runtime。Windows 測試包不含 DirectML。若指定的執行提供者無法載入，校對會顯示錯誤。預設不選這兩個實驗後端。
 
@@ -58,7 +60,7 @@ cargo test --locked --release --features custom-protocol --manifest-path src-tau
 cargo test --release --locked --manifest-path engine/Cargo.toml pdf::luma -- --include-ignored --nocapture --test-threads=1
 ```
 
-以同一套已打包的模型與執行階段驗證 BERT。將 `OCR2EPUB_TEST_RESOURCES` 設為引擎資源目錄。以下指令使用 POSIX shell，Windows 可用 PowerShell 設定相同環境變數。第一項測試涵蓋標準與批次推理、缺字、損壞的快取及捨入邊界，第二項比較完整與局部詞表計算路徑的參考輸出。
+以同一套已打包的模型與執行階段驗證 BERT。將 `OCR2EPUB_TEST_RESOURCES` 設為引擎資源目錄。以下指令使用 POSIX shell，Windows 可用 PowerShell 設定相同環境變數。第一項測試涵蓋標準與批次推理、缺字、損壞的快取及捨入邊界，第二項比較完整與局部詞表計算路徑的參考輸出。使用預設或 `masked` 後端時，`real_model_attention_parity` 會逐值核對融合前後在短句、長視窗及批次 1 至 4 的遮罩位置詞表輸出。
 
 ```sh
 cargo test --release --locked --manifest-path engine/Cargo.toml bert:: -- --include-ignored --test-threads=1 --nocapture

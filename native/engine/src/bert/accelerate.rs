@@ -7,6 +7,8 @@ use anyhow::{ensure, Result};
 use prost::{bytes::Bytes, Message};
 use std::path::Path;
 
+mod attention;
+
 #[cfg(target_os = "macos")]
 const WIDTH: usize = 768;
 const VOCAB: usize = super::VOCABULARY;
@@ -48,6 +50,10 @@ struct Node {
     name: String,
     #[prost(string, tag = "4")]
     op: String,
+    #[prost(bytes = "bytes", repeated, tag = "5")]
+    attributes: Vec<Bytes>,
+    #[prost(string, tag = "7")]
+    domain: String,
 }
 #[cfg(target_os = "macos")]
 #[derive(Message)]
@@ -96,8 +102,11 @@ struct Dimension {
 /// Portable CPU path. Add a GatherND before the pinned decoder MatMul so
 /// ONNX Runtime projects only the requested [batch, column] pairs. Keep all
 /// earlier dynamic quantization, and the original weights, bias and opset.
-pub(super) fn masked_graph(path: &Path) -> Result<Vec<u8>> {
+pub(super) fn masked_graph(path: &Path, fused: bool) -> Result<Vec<u8>> {
     let mut model = Model::decode(Bytes::from(std::fs::read(path)?))?;
+    if fused {
+        attention::fuse(&mut model)?;
+    }
     let graph = &mut model.graph;
     let named = |param: &str| Dimension {
         size: None,
@@ -145,6 +154,7 @@ pub(super) fn masked_graph(path: &Path) -> Result<Vec<u8>> {
             outputs: vec![node.inputs[0].clone()],
             name: "SelectMasked".into(),
             op: "GatherND".into(),
+            ..Default::default()
         };
         graph.nodes[i] = node.encode_to_vec().into();
         graph.nodes.insert(i, select.encode_to_vec().into());
@@ -164,8 +174,11 @@ pub(super) struct Decoder {
 }
 #[cfg(target_os = "macos")]
 impl Decoder {
-    pub(super) fn split(path: &Path) -> Result<(Vec<u8>, Self)> {
+    pub(super) fn split(path: &Path, fused: bool) -> Result<(Vec<u8>, Self)> {
         let mut model = Model::decode(Bytes::from(std::fs::read(path)?))?;
+        if fused {
+            attention::fuse(&mut model)?;
+        }
         let graph = &mut model.graph;
         let mut removed = 0;
         let mut retained = vec![];

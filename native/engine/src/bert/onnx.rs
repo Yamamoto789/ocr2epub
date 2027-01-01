@@ -77,13 +77,17 @@ impl Session {
         // `ort` panics if the library is damaged or too old. The report can fail without
         // taking the finished book with it.
         catch_unwind(AssertUnwindSafe(|| {
-            start(library, &resources.join(MODEL_FILE))
+            start(
+                library,
+                &resources.join(MODEL_FILE),
+                super::fused_attention(),
+            )
         }))
         .unwrap_or_else(|_| bail!("Could not load {LIBRARY}"))
     }
 }
 
-fn start(library: &str, model: &Path) -> Result<Session> {
+fn start(library: &str, model: &Path, fused: bool) -> Result<Session> {
     // Only the first call in a process takes effect; later ones find the same library.
     ort::init_from(library)
         .with_telemetry(false)
@@ -96,7 +100,7 @@ fn start(library: &str, model: &Path) -> Result<Session> {
     };
     #[cfg(target_os = "macos")]
     if super::backend() == "accelerate" {
-        let (bytes, decoder) = super::accelerate::Decoder::split(model)?;
+        let (bytes, decoder) = super::accelerate::Decoder::split(model, fused)?;
         let runtime = build()?.commit_from_memory(&bytes).map_err(failed)?;
         return Ok(Session {
             runtime,
@@ -105,7 +109,7 @@ fn start(library: &str, model: &Path) -> Result<Session> {
         });
     }
     if super::backend() == "masked" {
-        let bytes = super::accelerate::masked_graph(model)?;
+        let bytes = super::accelerate::masked_graph(model, fused)?;
         let runtime = build()?.commit_from_memory(&bytes).map_err(failed)?;
         return Ok(Session {
             runtime,
@@ -220,4 +224,57 @@ impl Network for Session {
         }
         Ok(())
     }
+}
+
+/// Compare the same decoder on either side of fusion, so differences here
+/// cannot be hidden by rounding the scores or picking the same top token.
+#[test]
+#[ignore = "needs the local model and ONNX Runtime"]
+fn real_model_attention_parity() -> Result<()> {
+    if !matches!(super::backend(), "accelerate" | "masked") {
+        return Ok(());
+    }
+    let resources = std::env::var_os("OCR2EPUB_TEST_RESOURCES").context("Missing resources")?;
+    let resources = Path::new(&resources);
+    let mut configured = Session::open(resources)?;
+    let mut alternate = start(
+        std::path::absolute(resources.join(LIBRARY))?
+            .to_str()
+            .context("Invalid library path")?,
+        &resources.join(MODEL_FILE),
+        !super::fused_attention(),
+    )?;
+    for (rows, width) in [(1, 3), (1, 39), (1, 194), (2, 178), (3, 67), (4, 194)] {
+        let mut ids = (0..rows * width)
+            .map(|i| (110 + i * 37 % 7000) as i64)
+            .collect::<Vec<_>>();
+        let mut cells = vec![];
+        for row in 0..rows {
+            ids[row * width] = 101;
+            ids[(row + 1) * width - 1] = 102;
+            for column in (1 + row..width - 1).step_by(7) {
+                ids[row * width + column] = 103;
+                cells.push((row, column));
+            }
+        }
+        let logits = |session: &mut Session| -> Result<Vec<f32>> {
+            let mut result = Vec::new();
+            session.infer(ids.clone(), width, &cells, &mut |v| {
+                result.extend_from_slice(v);
+                Ok(())
+            })?;
+            ensure!(result.len() == cells.len() * super::VOCABULARY);
+            Ok(result)
+        };
+        let a = logits(&mut configured)?;
+        let b = logits(&mut alternate)?;
+        if let Some(i) = a.iter().zip(&b).position(|(x, y)| x != y) {
+            bail!(
+                "Attention mismatch {rows} x {width} at {i}: {} vs {}",
+                a[i],
+                b[i]
+            );
+        }
+    }
+    Ok(())
 }

@@ -23,6 +23,12 @@ pub(crate) fn backend() -> &'static str {
     }
 }
 
+// Keep compatibility mode and experimental execution providers on the original graph.
+fn fused_attention() -> bool {
+    matches!(backend(), "accelerate" | "masked")
+        && std::env::var("OCR2EPUB_ENCODER").as_deref() != Ok("standard")
+}
+
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -286,6 +292,7 @@ impl<'a> Scorer<'a> {
         };
         let platform = match backend() {
             "cpu" => String::new(),
+            name if fused_attention() => format!("{name}-v2-"),
             name => format!("{name}-v1-"),
         };
         let folder = cache.join(format!("bert-{SCHEMA}-{platform}{mode}{REVISION}-{book}"));
@@ -645,6 +652,8 @@ mod tests {
         assert_eq!(names.len(), 3);
         let prefix = if backend() == "cpu" {
             String::new()
+        } else if fused_attention() {
+            format!("{}-v2-", backend())
         } else {
             format!("{}-v1-", backend())
         };
