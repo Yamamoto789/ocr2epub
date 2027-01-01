@@ -1,3 +1,5 @@
+mod annotations;
+mod hotspots;
 // One ordered destination list for both formats. PDF page numbers stay one-based.
 use crate::{
     contents::{self, Entry},
@@ -77,7 +79,7 @@ fn realign(existing: &mut [Entry], inferred: &[Entry], pages: &Pages) -> bool {
     existing.clone_from_slice(&proposed);
     true
 }
-fn choose(pages: &Pages, original: Vec<Entry>) -> (Vec<Entry>, &'static str) {
+fn choose(pages: &Pages, original: Vec<Entry>) -> (Vec<Entry>, &'static str, Vec<usize>) {
     let available: HashSet<_> = pages.iter().map(|p| p.0).collect();
     let mut seen = HashSet::new();
     let mut existing: Vec<_> = original
@@ -88,7 +90,7 @@ fn choose(pages: &Pages, original: Vec<Entry>) -> (Vec<Entry>, &'static str) {
                 && seen.insert((e.page, e.title.clone()))
         })
         .collect();
-    let mut inferred = contents::detect(pages);
+    let (mut inferred, sources) = contents::detect_with_sources(pages);
     let verified = crate::pdf::printed::split_numbers(pages);
     if !verified.is_empty() && verified.len() >= inferred.len() {
         inferred = verified;
@@ -127,7 +129,7 @@ fn choose(pages: &Pages, original: Vec<Entry>) -> (Vec<Entry>, &'static str) {
         e.level = e.level.clamp(1, (last + 1).min(32));
         last = e.level;
     }
-    (existing, source)
+    (existing, source, sources)
 }
 pub fn links(entries: &[Entry]) -> String {
     let mut out = String::new();
@@ -158,7 +160,13 @@ pub fn links(entries: &[Entry]) -> String {
     }
     out
 }
-fn write_pdf(doc: &Pdf, entries: &[Entry], dir: &Path, root: &Path) -> Result<()> {
+fn write_pdf(
+    doc: &Pdf,
+    entries: &[Entry],
+    dir: &Path,
+    root: &Path,
+    hits: &[hotspots::Hit],
+) -> Result<usize> {
     let prev = Document::load_mem(doc.bytes())?;
     ensure!(
         !prev.is_encrypted()
@@ -189,6 +197,19 @@ fn write_pdf(doc: &Pdf, entries: &[Entry], dir: &Path, root: &Path) -> Result<()
     let outline = pdf.build_outline().context("空目錄")?;
     pdf.catalog_mut()?.set("Outlines", outline);
     pdf.catalog_mut()?.set("PageMode", "UseOutlines");
+    let mut added = 0;
+    for group in hits.chunk_by(|a, b| a.0 == b.0) {
+        let Some(&page) = pages.get(&(group[0].0 as u32)) else {
+            continue;
+        };
+        let links: Vec<_> = group
+            .iter()
+            .filter_map(|(_, r, dest)| pages.get(&(*dest as u32)).map(|id| (*r, *id)))
+            .collect();
+        if let Ok(count) = annotations::append(&mut inc, page, &links) {
+            added += count;
+        }
+    }
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     inc.save_to(&mut tmp)?;
     drop(inc);
@@ -205,14 +226,25 @@ fn write_pdf(doc: &Pdf, entries: &[Entry], dir: &Path, root: &Path) -> Result<()
     );
     drop(verified);
     tmp.persist_noclobber(dir.join("indexed.pdf"))?;
-    Ok(())
+    Ok(added)
 }
-pub fn prepare(doc: &Pdf, pages: &Pages, dir: &Path, root: &Path) -> (Vec<Entry>, Value) {
-    let (entries, source) = choose(pages, doc.outline().unwrap_or_default());
+pub fn prepare(
+    scanner: &crate::ocr::Scanner,
+    apple: bool,
+    pages: &Pages,
+    dir: &Path,
+    root: &Path,
+) -> (Vec<Entry>, Value) {
+    let doc = scanner.doc;
+    let (entries, source, sources) = choose(pages, doc.outline().unwrap_or_default());
     let mut summary = json!({"count":entries.len(),"source":if entries.is_empty(){"pages"}else{source},"pdf":false});
     if pages.len() == doc.count && !entries.is_empty() {
-        match write_pdf(doc, &entries, dir, root) {
-            Ok(()) => summary["pdf"] = json!(true),
+        let hits = hotspots::find(scanner, apple, pages, &entries, &sources);
+        match write_pdf(doc, &entries, dir, root, &hits) {
+            Ok(count) => {
+                summary["pdf"] = json!(true);
+                summary["printedLinks"] = json!(count);
+            }
             Err(e) => {
                 eprintln!("PDF outline: {e}");
                 summary["warning"] = json!("無法安全寫入或驗證 PDF 書籤，僅輸出 EPUB 目錄");
@@ -266,7 +298,7 @@ mod tests {
     }
     #[test]
     fn partial_and_numeric() {
-        let (v, _) = choose(
+        let (v, _, _) = choose(
             &vec![(2, "".into()), (3, "".into())],
             vec![item(1, 1, "前言"), item(2, 2, "開頭"), item(3, 1, "PDF 3")],
         );
@@ -297,11 +329,11 @@ fn nested_unicode_and_original_are_verified() -> Result<()> {
             title: "後記（附錄）".into(),
         },
     ];
-    write_pdf(&doc, &entries, temp.path(), &root)?;
+    write_pdf(&doc, &entries, temp.path(), &root, &[])?;
     let copy = temp.path().join("indexed.pdf");
     let out = std::fs::read(&copy)?;
     assert!(out.starts_with(&bytes));
-    assert!(write_pdf(&doc, &entries, temp.path(), &root).is_err());
+    assert!(write_pdf(&doc, &entries, temp.path(), &root, &[]).is_err());
     assert_eq!(std::fs::read(path)?, bytes);
     assert_eq!(std::fs::read(copy)?, out);
     Ok(())

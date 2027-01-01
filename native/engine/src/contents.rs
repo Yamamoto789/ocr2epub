@@ -24,7 +24,11 @@ pub(crate) struct Entry {
 }
 
 /// `pages` holds one-based PDF page numbers with their raw text, line breaks included.
-pub(crate) fn detect(pages: &[(usize, String)]) -> Vec<Entry> {
+#[cfg(test)]
+fn detect(pages: &[(usize, String)]) -> Vec<Entry> {
+    detect_with_sources(pages).0
+}
+pub(crate) fn detect_with_sources(pages: &[(usize, String)]) -> (Vec<Entry>, Vec<usize>) {
     let pages = prepare(pages);
     // Larger numbers at the end of a line are years or quantities.
     let limit = pages.last().map_or(0, |p| p.number) * 2 + 100;
@@ -44,14 +48,18 @@ pub(crate) fn detect(pages: &[(usize, String)]) -> Vec<Entry> {
     if let Some(first) = entries.first_mut() {
         first.level = 1;
     }
-    entries
-        .into_iter()
-        .map(|e| Entry {
-            title: e.title,
-            page: pages[e.page].number,
-            level: e.level,
-        })
-        .collect()
+    let sources = listing.iter().map(|&i| pages[i].number).collect();
+    (
+        entries
+            .into_iter()
+            .map(|e| Entry {
+                title: e.title,
+                page: pages[e.page].number,
+                level: e.level,
+            })
+            .collect(),
+        sources,
+    )
 }
 
 macro_rules! pattern {
@@ -161,7 +169,11 @@ fn simplify(c: char) -> char {
                          緒绪論论導导讀读後后記记參参獻献謝谢辭辞詞词譯译薦荐終终聲声結结語语說说説说\
                          餘余註注釋释鳴鸣徵征資资料料開开場场歷历國国學学與与為为會会發发現现來来時时\
                          對对關关東东車车長长門门問问題题義义實实體体經经濟济\
-                         訂订臺台灣湾叢丛閱阅簡简對对檔档樣样從从無无戰战爭争";
+                         訂订臺台灣湾叢丛閱阅簡简對对檔档樣样從从無无戰战爭争\
+                         內内紀纪創创獨独轉转訓训觀观憲宪肅肃團团紅红軍军敍叙敘叙澤泽勢势間间風风運运動动設设\
+                         遺遗產产麼么麽么際际黨党敗败斷断認认識识視视當当躍跃進进權权擴扩張张鋼钢確确饑饥糧粮\
+                         災灾貴贵階阶級级異异變变髙高彙汇險险驗验數数態态傳传統统種种業业線线還还\
+                         點点價价專专區区劃划畫画類类標标營营應应環环養养構构處处兩两華华機机劉刘孫孙蔣蒋";
     static TABLE: OnceLock<HashMap<char, char>> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
         let chars: Vec<char> = PAIRS.chars().collect();
@@ -171,7 +183,7 @@ fn simplify(c: char) -> char {
 }
 
 /// Only letters and digits count when headings are compared.
-fn key(text: &str) -> Vec<char> {
+pub(crate) fn key(text: &str) -> Vec<char> {
     text.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)

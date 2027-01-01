@@ -317,7 +317,8 @@ fn run(mut r: Value, root: &Path) -> Result<Value> {
         emit(json!({"kind":"progress","stage":"ocr","current":i+1,"total":pages.len(),"page":n}))
     }
     let navigation = if o["autoToc"] != false {
-        let (entries, summary) = navigation::prepare(&doc, &base, &dir, root);
+        let (entries, summary) =
+            navigation::prepare(&scanner, primary == "vision", &base, &dir, root);
         fs::write(
             dir.join("contents.json"),
             serde_json::to_vec_pretty(&json!({"entries":entries,"summary":summary}))?,

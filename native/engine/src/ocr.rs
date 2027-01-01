@@ -224,7 +224,7 @@ impl<'a> Scanner<'a> {
         tmp.persist(path)?;
         Ok(())
     }
-    pub fn glyph_page(&mut self, n: usize) -> Result<(image::GrayImage, String)> {
+    pub fn glyph_page(&self, n: usize) -> Result<(image::GrayImage, String)> {
         let img = self.doc.gray(n, 400)?;
         if let Some((digest, boxes)) = fs::read(self.box_path(n))
             .ok()
@@ -413,7 +413,7 @@ fn alternate_cache_recovers_from_corruption_and_does_not_replace_detail() -> Res
     let bytes = fs::read(sample["path"].as_str().unwrap())?;
     let hash = crate::hash(&bytes);
     let pdf = Pdf::open(&root, bytes)?;
-    let mut scanner = Scanner::new(&pdf, &root, temp.path(), "en", &hash);
+    let scanner = Scanner::new(&pdf, &root, temp.path(), "en", &hash);
     let (img, detail) = scanner.glyph_page(1)?;
     let path = scanner
         .box_path(1)
@@ -429,4 +429,56 @@ fn alternate_cache_recovers_from_corruption_and_does_not_replace_detail() -> Res
     );
     assert_eq!(scanner.glyph_page(1)?.1, detail);
     Ok(())
+}
+
+impl Scanner<'_> {
+    // Reuse the primary OCR mode only on candidate contents pages.
+    pub(crate) fn toc_fragments(
+        &self,
+        n: usize,
+        apple: bool,
+    ) -> Result<Vec<crate::pdf::positions::Fragment>> {
+        use crate::pdf::positions::GRID;
+        #[cfg(target_os = "macos")]
+        if apple {
+            let img = self.doc.gray(n, 288)?;
+            let scale = |u: f64| (u * GRID as f64).round() as i32;
+            return Ok(vision_data(&img, self.lang, false)?
+                .into_iter()
+                .map(|(text, x, y, w, h, _)| {
+                    (text, [scale(x), scale(y), scale(x + w), scale(y + h)])
+                })
+                .collect());
+        }
+        let _ = apple;
+        let (img, boxes) = self.glyph_page(n)?;
+        let w = img.width() as i32;
+        let h = img.height() as i32;
+        let mut out = vec![];
+        for line in boxes.lines() {
+            let mut fields = line.split_whitespace();
+            let Some(s) = fields.next() else { continue };
+            let Some(v) = fields
+                .take(4)
+                .map(|z| z.parse::<i32>().ok())
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            if let [l, b, r, t] = v[..] {
+                if l >= 0 && b >= 0 && r <= w && t <= h && r > l && t > b {
+                    out.push((
+                        s.into(),
+                        [
+                            l * GRID / w,
+                            (h - t) * GRID / h,
+                            r * GRID / w,
+                            (h - b) * GRID / h,
+                        ],
+                    ));
+                }
+            }
+        }
+        Ok(out)
+    }
 }
