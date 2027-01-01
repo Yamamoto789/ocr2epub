@@ -9,3 +9,5 @@ The local P2 preview includes modified, quantized ONNX exports of the UER Chines
 P4 uses ureq, rustls, ring and webpki-roots for optional visual review. See engine/Cargo.lock for exact dependency versions. DeepSeek-OCR and DeepSeek-OCR 2 weights are not bundled. Model runtimes and remote services are selected by the user and have separate terms.
 
 P5 uses ab_glyph, ab_glyph_rasterizer and owned_ttf_parser (Apache-2.0), plus ttf-parser (MIT or Apache-2.0). It reads installed fonts locally. No system fonts are distributed with the application.
+
+P9 uses lopdf 0.38.0 (MIT) for incremental PDF outline updates. See lopdf-MIT.txt.

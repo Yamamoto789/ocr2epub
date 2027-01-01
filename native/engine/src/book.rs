@@ -122,6 +122,7 @@ fn validate(path: &Path, pages: &[(usize, String)]) -> Result<()> {
     Ok(())
 }
 pub struct Publication<'a> {
+    pub chapters: &'a str,
     pub title: &'a str,
     pub lang: &'a str,
     pub hash: &'a str,
@@ -131,6 +132,7 @@ pub struct Publication<'a> {
 }
 pub fn write(path: &Path, book: Publication<'_>, doc: &crate::pdf::Pdf) -> Result<()> {
     let Publication {
+        chapters,
         title,
         lang,
         hash,
@@ -201,9 +203,15 @@ pub fn write(path: &Path, book: Publication<'_>, doc: &crate::pdf::Pdf) -> Resul
         links +=
             &format!(r#"<li><a href="pages/page-{n:06}.xhtml#section-{n:06}">PDF {n}</a></li>"#);
     }
-    let nav = format!(
-        r#"{header}</head><body><nav epub:type="toc"><h1>{title}</h1><ol>{links}</ol></nav></body></html>"#
-    );
+    let nav = if chapters.is_empty() {
+        format!(
+            r#"{header}</head><body><nav epub:type="toc"><h1>{title}</h1><ol>{links}</ol></nav></body></html>"#
+        )
+    } else {
+        format!(
+            r#"{header}</head><body><nav epub:type="toc"><h1>{title}</h1><ol>{chapters}</ol></nav><nav epub:type="page-list" hidden="hidden"><h2>PDF</h2><ol>{links}</ol></nav></body></html>"#
+        )
+    };
     put(&mut w, "OEBPS/nav.xhtml", nav.as_bytes(), false)?;
     // Use the source timestamp so retries produce the same EPUB for the same input.
     let modified = time::OffsetDateTime::from(modified)

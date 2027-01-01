@@ -186,6 +186,10 @@ struct Options {
     title: String,
     pages: String,
     force: bool,
+    #[serde(default = "yes", rename = "smartLayer")]
+    smart_layer: bool,
+    #[serde(default = "yes", rename = "autoToc")]
+    auto_toc: bool,
     proof: bool,
     #[serde(default, rename = "autoCorrect")]
     auto_correct: bool,
@@ -280,6 +284,9 @@ struct Difference {
 
 impl Difference {
     fn priority(&self) -> u8 {
+        if self.category == "footnote" {
+            return 0;
+        }
         let level = match self.lm.as_ref().and_then(|lm| lm.signal.as_deref()) {
             Some("ocr_agrees" | "possible_gap") => 0,
             Some("context_only") => 1,

@@ -216,3 +216,5 @@ fn local_render_uses_the_full_page_grid_and_checks_edges() -> Result<()> {
     }
     Ok(())
 }
+mod outlines;
+pub(crate) mod printed;

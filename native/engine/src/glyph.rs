@@ -67,6 +67,34 @@ fn conflict(other: &Value, offset: usize, new: char) -> bool {
 fn decisive(original: f32, candidate: f32) -> bool {
     candidate >= 0.85 && candidate - original >= 0.08
 }
+// Count recognition families, not repeated scales, as independent votes.
+// A weak font margin can only be resolved when both engines and both
+// locations agree, the crop confirms it and no book sample vetoes it.
+fn consensus(i: &Value, g: &Value) -> Option<f64> {
+    let anchor = &g["anchors"];
+    let read = &g["retry"];
+    let opts = i["options"].as_object()?;
+    if anchor["engine"] != "Apple Vision"
+        || anchor["conflict"] != false
+        || !anchor["detail"]["box"].is_array()
+        || !anchor["alternate"]["box"].is_array()
+        || read["status"] != "confirmed"
+        || g["book"]["decision"] == "veto"
+        || !["detail", "tesseract", "vision", "zoom"]
+            .iter()
+            .all(|&k| opts.get(k) == Some(&i["candidate"]))
+    {
+        return None;
+    }
+    let font = g["candidateScore"].as_f64()?;
+    let margin = font - g["originalScore"].as_f64()?;
+    let lm = i["lm"]["prob"].as_f64()?;
+    let retry = read["confidence"].as_f64()? / 100.;
+    if font < 0.84 || margin < 0.02 || lm < 0.95 || retry < 0.88 {
+        return None;
+    }
+    Some(0.4 * lm + 0.35 * font + 0.25 * retry)
+}
 fn review_retry(
     glyph: &mut Value,
     read: Option<&crate::ocr::Reading>,
@@ -225,6 +253,17 @@ pub fn inspect(
                             available,
                         );
                         apply &= confirmed;
+                        if !apply && confirmed {
+                            if let Some(score) = consensus(i, &glyph) {
+                                glyph["consensusScore"] = json!(score);
+                                if score >= 0.92 {
+                                    apply = true;
+                                    glyph["reason"] = json!(
+                                        "兩個引擎、兩組定位、局部重讀及語境一致，候選字形領先"
+                                    );
+                                }
+                            }
+                        }
                     }
                     if apply {
                         glyph["status"] = json!("applied");
@@ -303,9 +342,25 @@ fn write(
             title
         });
         let text_hash = hash(&serde_json::to_vec(&pages)?);
+        // Copy the original verified chapter links verbatim. Proofing a
+        // heading cannot move page destinations or change the hierarchy.
+        let chapters = if acceptance["navigation"]["count"].as_u64().unwrap_or(0) > 0 {
+            use std::io::Read;
+            let mut zip = zip::ZipArchive::new(fs::File::open(field(r, "epub")?)?)?;
+            let mut nav = String::new();
+            zip.by_name("OEBPS/nav.xhtml")?.read_to_string(&mut nav)?;
+            nav.split_once("</h1><ol>")
+                .and_then(|(_, v)| v.split_once("</ol></nav>"))
+                .context("缺少原目錄")?
+                .0
+                .to_owned()
+        } else {
+            String::new()
+        };
         book::write(
             &copy,
             book::Publication {
+                chapters: &chapters,
                 title: &title,
                 lang: scanner.lang,
                 hash: &text_hash,
@@ -467,6 +522,18 @@ mod output_tests {
         book::write(
             &src,
             book::Publication {
+                chapters: &crate::navigation::links(&[
+                    crate::contents::Entry {
+                        title: "序章 & 導讀".into(),
+                        level: 1,
+                        page: 1,
+                    },
+                    crate::contents::Entry {
+                        title: "小節".into(),
+                        level: 2,
+                        page: 2,
+                    },
+                ]),
                 title: "Book",
                 lang: "zh-Hant",
                 hash: &text_hash,
@@ -477,7 +544,7 @@ mod output_tests {
             &doc,
         )?;
         let data = fs::read(&src)?;
-        let r = json!({"options":{"title":"Book"},"path":sample["path"],"epubHash":hash(&data),"textHash":text_hash,"pdfHash":digest,"language":"zh-Hant","embeddedPages":[]});
+        let r = json!({"options":{"title":"Book"},"path":sample["path"],"epub":src,"epubHash":hash(&data),"textHash":text_hash,"pdfHash":digest,"language":"zh-Hant","embeddedPages":[],"navigation":{"count":2}});
         fs::write(dir.join("acceptance.json"), serde_json::to_vec(&r)?)?;
         let mut report = json!({"issues":[{"page":1,"start":3,"original":"期","candidate":"朗","glyph":{"status":"applied"}}]});
         let plan = || Plan {
@@ -489,6 +556,16 @@ mod output_tests {
         assert_eq!(result["applied"], 1, "{result}");
         let copy = fs::read(dir.join("corrected.epub"))?;
         assert_ne!(copy, data);
+        let nav = |bytes: &[u8]| -> Result<String> {
+            use std::io::{Cursor, Read};
+            let mut s = String::new();
+            zip::ZipArchive::new(Cursor::new(bytes))?
+                .by_name("OEBPS/nav.xhtml")?
+                .read_to_string(&mut s)?;
+            Ok(s)
+        };
+        assert!(nav(&copy)?.contains("序章 &amp; 導讀"));
+        assert_eq!(nav(&copy)?, nav(&data)?);
         let audit: Value = serde_json::from_slice(&fs::read(dir.join("corrections.json"))?)?;
         assert_eq!(audit["correctedHash"], hash(&copy));
         let retry = publish(&r, &scanner, dir, &base, &mut report, plan());
@@ -499,4 +576,26 @@ mod output_tests {
         assert_eq!(fs::read(dir.join("corrected.epub"))?, copy);
         Ok(())
     }
+}
+
+#[test]
+fn consensus_requires_each_independent_gate() {
+    let i = json!({"candidate":"明","options":{"detail":"明","tesseract":"明","vision":"明","zoom":"明"},"lm":{"prob":0.999}});
+    let g = json!({"anchors":{"engine":"Apple Vision","conflict":false,"detail":{"box":[1,2,3,4]},"alternate":{"box":[1,2,3,4]}},"retry":{"confidence":93,"status":"confirmed"},"originalScore":0.82,"candidateScore":0.86});
+    assert!(consensus(&i, &g).unwrap() > 0.92);
+    for patch in [
+        json!({"book":{"decision":"veto"}}),
+        json!({"originalScore":0.87}),
+        json!({"retry":{"status":"weak"}}),
+        json!({"anchors":{"conflict":true}}),
+    ] {
+        let mut v = g.clone();
+        v.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(consensus(&i, &v).is_none());
+    }
+    let mut repeated = i.clone();
+    repeated["options"] = json!({"detail":"明","tesseract":"明"});
+    assert!(consensus(&repeated, &g).is_none());
 }

@@ -33,7 +33,7 @@ notices(join(deps,'licenses'),licenses)
 copy(join(here,'../LICENSE'),join(licenses,'OCR2EPUB-LICENSE'))
 copy(join(here,'../THIRD_PARTY_LICENSES/Apache-2.0'),join(licenses,'Apache-2.0.txt'))
 copy(join(here,'NOTICES.md'),join(licenses,'NOTICES.md'))
-for (const name of ["Unicode-3.0.txt","Leptonica.txt"]) copy(join(here,"../THIRD_PARTY_LICENSES",name),join(licenses,name))
+for (const name of ["Unicode-3.0.txt","Leptonica.txt","lopdf-MIT.txt"]) copy(join(here,"../THIRD_PARTY_LICENSES",name),join(licenses,name))
 for (const lang of ['eng','chi_tra','chi_sim']) {
   const f = lang + '.traineddata'
   copy(join(here,'../resource/tessdata_fast',f),join(engine,'tessdata',f))

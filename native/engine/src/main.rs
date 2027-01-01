@@ -1,6 +1,10 @@
 mod bert;
 mod book;
+mod contents;
 mod glyph;
+mod layers;
+mod navigation;
+mod notes;
 mod ocr;
 mod pdf;
 mod proof;
@@ -145,6 +149,9 @@ fn finish(
         &scans,
         &mut report,
     );
+    if scanner.lang != "en" {
+        notes::review(scanner, base, &scans, &mut report);
+    }
     let plan = scanner.capture_boxes.then(|| {
         glyph::inspect(
             scanner,
@@ -274,6 +281,9 @@ fn run(mut r: Value, root: &Path) -> Result<Value> {
     } else {
         dir.join(format!("{name}.epub"))
     };
+    let smart = o["force"] != true && lang != "en" && o["smartLayer"] != false;
+    let mut choices = vec![];
+    let mut switches = 0usize;
     let mut base = vec![];
     let mut confidence = BTreeMap::new();
     let mut images = vec![];
@@ -286,7 +296,18 @@ fn run(mut r: Value, root: &Path) -> Result<Value> {
             doc.text(n)?
         };
         if usable(&text) {
-            embedded.push(n)
+            let pick = smart.then(|| layers::choose(&mut scanner, n, primary, &text));
+            if let Some((decision, Some(reading))) = pick {
+                choices.push(decision);
+                confidence.insert(n, reading.confidence);
+                switches += 1;
+                text = reading.text;
+            } else {
+                if let Some((decision, None)) = pick {
+                    choices.push(decision)
+                }
+                embedded.push(n);
+            }
         } else {
             let reading = scanner.read(n, primary)?;
             text = reading.text;
@@ -294,6 +315,22 @@ fn run(mut r: Value, root: &Path) -> Result<Value> {
         }
         base.push((n, text));
         emit(json!({"kind":"progress","stage":"ocr","current":i+1,"total":pages.len(),"page":n}))
+    }
+    let navigation = if o["autoToc"] != false {
+        let (entries, summary) = navigation::prepare(&doc, &base, &dir, root);
+        fs::write(
+            dir.join("contents.json"),
+            serde_json::to_vec_pretty(&json!({"entries":entries,"summary":summary}))?,
+        )?;
+        Some((navigation::links(&entries), summary))
+    } else {
+        None
+    };
+    if smart {
+        fs::write(
+            dir.join("layers.json"),
+            serde_json::to_vec_pretty(&choices)?,
+        )?;
     }
     let marks = book::Margins::learn(&base);
     for (n, text) in &mut base {
@@ -319,6 +356,10 @@ fn run(mut r: Value, root: &Path) -> Result<Value> {
             lang,
             hash: &text_hash,
             modified: source.metadata()?.modified()?,
+            chapters: navigation
+                .as_ref()
+                .map(|pair| pair.0.as_str())
+                .unwrap_or(""),
             pages: &base,
             embedded: &embedded,
         },
@@ -326,6 +367,10 @@ fn run(mut r: Value, root: &Path) -> Result<Value> {
     )?;
     let epub_hash = hash(&fs::read(&file)?);
     let mut result = json!({"file":file,"folder":dir,"pages":pages.len(),"structural":true,"textOk":images.is_empty()&&uncertain.is_empty(),"imagePages":images,"uncertainPages":uncertain,"embeddedPages":embedded,"cacheHits":scanner.hits,"review":null,"warning":null,"pdfHash":pdf_hash,"epubHash":epub_hash,"textHash":text_hash});
+    if let Some((_, summary)) = navigation {
+        result["navigation"] = summary;
+    }
+    result["layerSwitches"] = json!(switches);
     // Conversion acceptance is independent of the optional, possibly deferred proof.
     let mut acceptance = result.clone();
     for key in ["review", "warning", "folder", "file"] {

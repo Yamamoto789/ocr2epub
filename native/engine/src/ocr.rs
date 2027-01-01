@@ -312,6 +312,7 @@ impl<'a> Scanner<'a> {
         let dpi = match stage {
             "vision" => 288,
             "zoom" => 360,
+            "fine-vision" | "fine-detail" => 480,
             "tesseract" | "primary" => 300,
             "detail" => 400,
             _ => anyhow::bail!("未知的辨識階段"),
@@ -329,14 +330,22 @@ impl<'a> Scanner<'a> {
             }
         }
         let img = self.doc.gray(n, dpi)?;
-        let reading = if matches!(stage, "vision" | "zoom") {
+        let reading = if matches!(stage, "vision" | "zoom" | "fine-vision") {
             vision(&img, self.lang)?
         } else {
             if self.tess.as_ref().is_none_or(|(s, _)| s != stage) {
                 self.tess = Some((stage.into(), Tess::new(self.root, self.lang, stage)?));
             }
             let tess = &self.tess.as_ref().unwrap().1;
-            let first = tess.read(&img, dpi, if stage == "detail" { 6 } else { 3 })?;
+            let first = tess.read(
+                &img,
+                dpi,
+                if matches!(stage, "detail" | "fine-detail") {
+                    6
+                } else {
+                    3
+                },
+            )?;
             let result = if first.text.is_empty() {
                 tess.read(&img, dpi, 11)?
             } else {

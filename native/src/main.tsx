@@ -74,6 +74,8 @@ type Options = {
   autoCorrect: boolean
   bookGlyphs: boolean
   force: boolean
+  smartLayer: boolean
+  autoToc: boolean
   visual: Visual
 }
 type Change = Partial<Omit<Options, "visual">> & { visual?: Partial<Visual> }
@@ -86,6 +88,8 @@ type Result = {
   structural: boolean
   review: number | null
   warning: string | null
+  navigation?: { count: number; pdf: boolean; warning?: string }
+  layerSwitches?: number
   imagePages: number[]
   visual?: VisualResult | null
   correction?: Correction | null
@@ -118,7 +122,9 @@ const defaults: Options = {
   workers: 0,
   acceleration: "auto",
   batch: 1,
-  force: true,
+  force: false,
+  smartLayer: true,
+  autoToc: true,
   visual: off,
 }
 const nameOf = (path: string) => path.split(/[\\/]/).pop()
@@ -433,6 +439,8 @@ function Review({
                   <strong>
                     已自動修正「{item.original || "∧"}」→「{item.candidate || "刪除"}」
                   </strong>
+                ) : item.category === "footnote" ? (
+                  <strong>註腳小字「{item.original}」· 放大讀為「{item.candidate}」{item.options?.fine && " · 精讀「" + item.options.fine + "」"}</strong>
                 ) : item.category === "visual" ? (
                   <strong>僅視覺模型提出「{item.candidate || "刪除"}」</strong>
                 ) : item.category === "model" ? (
@@ -863,13 +871,23 @@ function App() {
               </div>
               <label className="switch">
                 <span>
-                  重新辨識文字<small>關閉時優先保留可用的 PDF 文字</small>
+                  強制重新辨識<small>忽略 PDF 原有文字層</small>
                 </span>
                 <input
                   type="checkbox"
                   checked={opt.force}
                   onChange={(e) => set({ force: e.target.checked })}
                 />
+              </label>
+              {!opt.force && opt.language !== "en" && (
+                <label className="switch">
+                  <span>智慧選擇文字層<small>逐頁比對 OCR，關閉時優先保留原文</small></span>
+                  <input type="checkbox" checked={opt.smartLayer} onChange={(e) => set({ smartLayer: e.target.checked })} />
+                </label>
+              )}
+              <label className="switch">
+                <span>目錄自動對版<small>{range ? "僅為選取頁面建立 EPUB 目錄" : "同步 EPUB 章節與 PDF 書籤副本"}</small></span>
+                <input type="checkbox" checked={opt.autoToc} onChange={(e) => set({ autoToc: e.target.checked })} />
               </label>
               <label className="switch">
                 <span>
@@ -1023,6 +1041,8 @@ function App() {
                     </b>
                     <span>{seconds} 秒</span>
                   </div>
+                  {!!result.layerSwitches && <p>{result.layerSwitches} 頁已換用 OCR</p>}
+                  {result.navigation && <p>{result.navigation.count ? `目錄 ${result.navigation.count} 項` : "未找到可靠章節，保留頁碼導航"}{result.navigation.pdf && " · 同資料夾內已建立 indexed.pdf"}{result.navigation.warning && " · " + result.navigation.warning}</p>}
                   <p title={result.file}>
                     {correction?.file && "原檔 "}
                     {nameOf(result.file)}
