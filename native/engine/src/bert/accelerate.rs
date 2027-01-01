@@ -8,6 +8,9 @@ use prost::{bytes::Bytes, Message};
 use std::path::Path;
 
 mod attention;
+mod hardware;
+pub(super) const MASK_SLOTS: usize = super::WINDOW.div_ceil(super::STRIDE);
+pub(super) use hardware::WIDTH as FIXED_WIDTH;
 
 #[cfg(target_os = "macos")]
 const WIDTH: usize = 768;
@@ -99,18 +102,20 @@ struct Dimension {
     param: Option<String>,
 }
 
-/// Portable CPU path. Add a GatherND before the pinned decoder MatMul so
+/// Portable masked projection. Add a GatherND before the pinned decoder MatMul so
 /// ONNX Runtime projects only the requested [batch, column] pairs. Keep all
-/// earlier dynamic quantization, and the original weights, bias and opset.
-pub(super) fn masked_graph(path: &Path, fused: bool) -> Result<Vec<u8>> {
+/// original vocabulary weights, bias and opset.
+pub(super) fn masked_graph(path: &Path, fused: bool, fixed: bool) -> Result<Vec<u8>> {
     let mut model = Model::decode(Bytes::from(std::fs::read(path)?))?;
-    if fused {
+    if fixed {
+        hardware::prepare(&mut model)?;
+    } else if fused {
         attention::fuse(&mut model)?;
     }
     let graph = &mut model.graph;
-    let named = |param: &str| Dimension {
-        size: None,
-        param: Some(param.into()),
+    let mask_dim = || Dimension {
+        size: fixed.then_some(MASK_SLOTS as i64),
+        param: (!fixed).then(|| "masked_count".to_owned()),
     };
     let fixed = |size| Dimension {
         size: Some(size),
@@ -126,14 +131,14 @@ pub(super) fn masked_graph(path: &Path, fused: bool) -> Result<Vec<u8>> {
         output.name == "logits" && dims.len() == 3 && dims[2].size == Some(VOCAB as i64),
         "Unknown logits shape"
     );
-    *dims = vec![named("masked_count"), fixed(VOCAB as i64)];
+    *dims = vec![mask_dim(), fixed(VOCAB as i64)];
     let positions = Value {
         name: "masked_positions".into(),
         ty: Type {
             tensor: TensorType {
                 elem: 7, // ONNX INT64
                 shape: Shape {
-                    dim: vec![named("masked_count"), fixed(2)],
+                    dim: vec![mask_dim(), fixed(2)],
                 },
             },
         },
@@ -174,9 +179,11 @@ pub(super) struct Decoder {
 }
 #[cfg(target_os = "macos")]
 impl Decoder {
-    pub(super) fn split(path: &Path, fused: bool) -> Result<(Vec<u8>, Self)> {
+    pub(super) fn split(path: &Path, fused: bool, fixed: bool) -> Result<(Vec<u8>, Self)> {
         let mut model = Model::decode(Bytes::from(std::fs::read(path)?))?;
-        if fused {
+        if fixed {
+            hardware::prepare(&mut model)?;
+        } else if fused {
             attention::fuse(&mut model)?;
         }
         let graph = &mut model.graph;

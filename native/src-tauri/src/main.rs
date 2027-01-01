@@ -111,6 +111,9 @@ async fn pick_folder(desk: State<'_, Desk>) -> Result<Option<PathBuf>, String> {
 enum Acceleration {
     #[default]
     Auto,
+    Hardware,
+    #[cfg(target_os = "macos")]
+    Ane,
     Cpu,
 }
 
@@ -285,12 +288,12 @@ mod tests {
     fn options_disallow_custom_destinations() {
         let options = json!({"language":"en","engine":"tesseract","title":"test","pages":"all","force":false,"proof":false});
         assert!(serde_json::from_value::<Options>(options.clone()).is_ok());
-        for mode in ["auto", "cpu", "invalid"] {
+        for mode in ["auto", "cpu", "hardware", "ane", "invalid"] {
             let mut value = options.clone();
             value["acceleration"] = json!(mode);
             assert_eq!(
                 serde_json::from_value::<Options>(value).is_ok(),
-                mode != "invalid"
+                mode != "invalid" && (mode != "ane" || cfg!(target_os = "macos"))
             );
         }
         let mut extra = options;

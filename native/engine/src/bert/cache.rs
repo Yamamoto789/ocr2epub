@@ -46,10 +46,16 @@ pub(super) fn write(path: &Path, key: &str, scores: &[Score]) -> Result<()> {
 }
 
 fn persist(path: &Path, entry: &impl Serialize) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(entry)?;
+    bytes.push(b'\n');
+    replace(path, &bytes)
+}
+
+/// Save a complete file or none, whatever other processes read or write meanwhile.
+pub(super) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let folder = path.parent().context("The score cache has no folder")?;
     let mut file = tempfile::NamedTempFile::new_in(folder)?;
-    serde_json::to_writer_pretty(&mut file, entry)?;
-    file.write_all(b"\n")?;
+    file.write_all(bytes)?;
     file.persist(path)
         .context("Could not save the score cache")?;
     Ok(())

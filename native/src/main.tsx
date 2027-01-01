@@ -28,7 +28,7 @@ type Options = {
   title: string
   pages: string
   workers: number
-  acceleration: "auto" | "cpu"
+  acceleration: "auto" | "cpu" | "hardware" | "ane"
   batch: number
   proof: boolean
   force: boolean
@@ -497,8 +497,13 @@ function App() {
               </label>
               <label>
                 硬體加速
-                <select value={opt.acceleration} onChange={(e) => set({ acceleration: e.target.value === "cpu" ? "cpu" : "auto" })}>
+                <select value={opt.acceleration} onChange={(e) => {
+                  const acceleration = e.target.value as Options["acceleration"]
+                  set({ acceleration, batch: acceleration === "hardware" || acceleration === "ane" ? 1 : opt.batch })
+                }}>
                   <option value="auto">{setup?.mac ? "自動 · SIMD 影像與 Accelerate 校對" : "自動 · SIMD 影像處理"}</option>
+                  <option value="hardware">{setup?.mac ? "Core ML · CPU / GPU" : "DirectML"}（實驗）</option>
+                  {setup?.mac && <option value="ane">Core ML · CPU / ANE（實驗）</option>}
                   <option value="cpu">相容模式 · 標準 CPU 校對</option>
                 </select>
               </label>
@@ -515,13 +520,18 @@ function App() {
                   {opt.proof && opt.language !== "en" && (
                     <label>
                       BERT 批次大小
-                      <select value={opt.batch} onChange={(e) => set({ batch: Number(e.target.value) })}>
+                      <select disabled={opt.acceleration === "hardware" || opt.acceleration === "ane"} value={opt.batch} onChange={(e) => set({ batch: Number(e.target.value) })}>
                         <option value={1}>1 · 標準</option>
                         {[2, 3, 4].map((n) => <option key={n} value={n}>{n} · 實驗</option>)}
                       </select>
                     </label>
                   )}
                 </div>
+              )}
+              {(opt.acceleration === "hardware" || opt.acceleration === "ane") && (
+                <small className="warn">
+                  僅用於中文多輪校對。速度可能較慢，預測結果可能改變。{setup?.mac ? "Core ML 自動分配運算裝置。" : "需要支援 DirectML 的顯示卡和驅動程式。"}若無法執行，請改選自動。
+                </small>
               )}
               {opt.proof && opt.language !== "en" && opt.batch > 1 && (
                 <small className="warn">批次模式可能改變模型分數與校對提示。要與舊版比較，請選相容模式和批次 1。</small>

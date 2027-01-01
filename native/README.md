@@ -16,9 +16,18 @@ Next 是可與 v0.4.0 並存的 Tauri 2 桌面版。正式建置會將 React 與
 - 「硬體加速」預設為「自動」。PDFium 的 BGRA 像素直接轉成灰階，免去中間 RGB 緩衝區的重排。Apple Silicon 使用 NEON，Windows x64 使用 AVX2 或 SSE2，沒有適用的指令集時使用通用轉換。預覽和 EPUB 內的彩色原頁維持原處理方式。
 - macOS 的中文 BERT 在記憶體內拆分固定版本的 ONNX 模型。編碼器照常處理整個上下文，最後一層只對需要預測的位置使用 Apple Accelerate 矩陣乘法。Apple Silicon 的編碼器最多使用 4 條執行緒。Windows 的 BERT 預設使用 ONNX Runtime CPU，在最後一層矩陣乘法之前以 GatherND 取出要預測的位置，省去其餘位置的詞表計算。這些設定不保證使用 GPU 或神經網路引擎。Apple Vision 仍由作業系統自行調度。
 - 預設的 `accelerate` 和 `masked` 後端將固定模型的 12 層自注意力改用 ONNX Runtime 的 `QAttention`。引擎在記憶體內按查詢、鍵、值的順序合併權重、偏置、每個輸出通道的量化比例與零點。各列等長且沒有補位，因此可省略全為零的注意力偏置。校對用的遮罩字仍會送進模型，所有上下文和 12 層都保留。磁碟上的模型檔不變。
-- 設定 `OCR2EPUB_ENCODER=standard` 可在相同後端、相同批次下切回上一版編碼器，方便測速或使用缺少 `QAttention` 的執行階段。兩版分別使用 v2 和 v1 快取，升級後首次使用新版需要重新評分。相容模式、Core ML 和 DirectML 仍走原始模型。
+- 設定 `OCR2EPUB_ENCODER=standard` 可在相同後端、相同批次下切回上一版編碼器，方便測速或使用缺少 `QAttention` 的執行階段。兩版分別使用 v2 和 v1 快取，升級後首次使用新版需要重新評分。相容模式仍走原始模型。
 - 「相容模式」採用通用灰階轉換與完整的 CPU 模型。若要對照 alpha.3，使用此模式和批次 1。兩種模式的浮點數可能有差異，中文模型快取依推理後端與批次分開。報告的 `summary.model.backend` 表示評分方式。校對只會提供候選，原文不會被模型改寫。
-- 引擎程序讀取 `OCR2EPUB_ACCEL`。排程器會把明確指定的 `options.acceleration`（`auto` 或 `cpu`）傳給所有工作程序。命令列可用 `masked` 在 Mac 驗證 Windows 使用的局部詞表計算。僅供開發測試的 `coreml`（Mac）及 `directml`（Windows）需從命令列設定環境變數並省略該欄位，且需相容的 ONNX Runtime。Windows 測試包不含 DirectML。若指定的執行提供者無法載入，校對會顯示錯誤。預設不選這兩個實驗後端。
+- 「硬體校對（實驗）」使用 Core ML（macOS）或 DirectML（Windows）。僅影響中文 BERT。固定 194 個位置，保留原始上下文，以注意力遮罩排除填充位置。引擎依各通道比例還原 73 個稠密層的權重，使用浮點激活值，與動態量化版的預測可能不同。硬體模式逐列執行，桌面介面使用批次 1。模型檔、書稿與預設模式不變。
+- Windows 使用獨立的 DirectML 執行階段，需相容顯示卡與驅動程式。Mac 使用 Core ML NeuralNetwork 模型，可選 CPU/GPU 或 CPU/ANE（Neural Engine）配置。系統及 ONNX Runtime 可把部分運算留給 CPU。首次編譯與資料搬移可能使硬體模式更慢。Mac 會在應用程式快取下保留編譯模型。若後端無法載入，請切回「自動」。
+- 排程器把 `options.acceleration` 傳給引擎的 `OCR2EPUB_ACCEL`。可用 `auto`、`cpu`、`hardware` 及 Mac 專用的 `ane`。直接執行引擎可選 `coreml`（Mac）、`directml`（Windows），或以 `masked` 在 Mac 測試局部詞表投影。硬體模式下，`OCR2EPUB_ORT_PROFILE` 可指定本機效能紀錄的檔名前綴，以確認運算分配。Mac 可用 `OCR2EPUB_COREML_CACHE` 指定編譯快取的上層目錄。報告中的後端名稱表示選用的推理路徑，不代表全部算子都在 GPU。
+
+## 跨版本增量校對
+
+- 原有逐頁快取仍然有效。讀到舊頁時會建立可重用的視窗，無需載入模型。換封面、改書名或調整頁序後，同一快取目錄中的各版本和書籍都能重用內容相同的視窗。
+- 每個視窗為 160 個可見字元，左右各帶最多 16 個字元。鍵包含模型版本、平台、後端、分批設定、分組方式、視窗邊界及文字內容的雜湊。空白改動會重算原文偏移。替換一字通常影響一個視窗，靠近邊界時會影響兩個。插入或刪除可見字元會移動後續邊界，該頁後續視窗可能都需重算。
+- 漏字評分另按左右各 18 個原文字元範圍內的可見內容重用。每次報告仍會重新比對 OCR 證據。快取校驗失敗會重新計算，新增視窗快取若無法寫入仍可使用整頁快取。
+- `bert-windows-v1` 不保存原始視窗文字，但會保存分數及部分預測字。快取應視為私人資料，目前不自動淘汰。關閉程式後可刪除該資料夾，之後使用時會重建。
 
 ## 並行處理與模型精度
 
@@ -74,7 +83,7 @@ done
 專案根目錄下的 `resource/tessdata_fast` 應含 eng、chi_sim、chi_tra 三個 traineddata，`.models/bert-base-chinese` 應含 model_quantized.onnx 和 vocab.txt。可沿用舊版資料，參考 [模型說明](../LOCAL-PROOF.md)。打包只讀取這五個資料檔。建立獨立的 deps 目錄，將各平台對應的原生函式庫與授權聲明放入。
 
 - macOS arm64 需要 libpdfium.dylib、libonnxruntime.dylib 及 Homebrew Tesseract 5。可用 TESSERACT_DYLIB 指定其他安裝位置。打包時收集其依賴，改成隨應用程式載入，再以 ad-hoc 簽章驗證。
-- Windows x64 需要 pdfium.dll、onnxruntime.dll、tesseract50.dll 及 leptonica-1.82.0.dll。GNU 建置時 WebView2Loader.dll 應在主程式旁。
+- Windows x64 除原版 onnxruntime.dll 外，另需從 onnxruntime-directml 1.24.4 的 win_amd64 套件放入 onnxruntime.dll（另命名為 onnxruntime-directml.dll）、DirectML.dll、onnxruntime_providers_shared.dll 與對應授權文件。還需要 pdfium.dll、tesseract50.dll 及 leptonica-1.82.0.dll。GNU 建置時 WebView2Loader.dll 應在主程式旁。
 - 本次驗證取用 pypdfium2 發行檔內的 PDFium 原生庫（macOS 5.9.0 和 Windows 5.16.1）、ONNX Runtime 1.32.0 的原生庫及 Windows NuGet Tesseract 5.2.0 的 x64 DLL。毋須安裝 Python 套件。請將對應的聲明、授權及第三方文件放在 deps/licenses。測試包尚未公證，對外發行前須複查授權、簽章及實機測試。
 
 ### 打包與執行

@@ -23,7 +23,7 @@ struct IntegerAttribute {
     kind: i32,
 }
 
-fn attr(name: &str, value: i64) -> Bytes {
+pub(super) fn attr(name: &str, value: i64) -> Bytes {
     IntegerAttribute {
         name: name.into(),
         value,

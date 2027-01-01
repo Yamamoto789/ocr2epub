@@ -7,15 +7,18 @@ mod accelerate;
 mod cache;
 mod onnx;
 mod softmax;
+mod window;
 
 pub(crate) fn backend() -> &'static str {
     match std::env::var("OCR2EPUB_ACCEL").as_deref() {
         Ok("cpu") => "cpu",
         Ok("masked") => "masked",
         #[cfg(target_os = "macos")]
-        Ok("coreml") => "coreml",
+        Ok("ane") => "coreml-ane",
+        #[cfg(target_os = "macos")]
+        Ok("hardware" | "coreml") => "coreml-fp",
         #[cfg(windows)]
-        Ok("directml") => "directml",
+        Ok("hardware" | "directml") => "directml-fp",
         #[cfg(target_os = "macos")]
         _ => "accelerate",
         #[cfg(not(target_os = "macos"))]
@@ -23,7 +26,7 @@ pub(crate) fn backend() -> &'static str {
     }
 }
 
-// Keep compatibility mode and experimental execution providers on the original graph.
+// QAttention requires unpadded quantized rows.
 fn fused_attention() -> bool {
     matches!(backend(), "accelerate" | "masked")
         && std::env::var("OCR2EPUB_ENCODER").as_deref() != Ok("standard")
@@ -36,6 +39,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
+use window::Window;
 
 pub(crate) const MODEL_ID: &str = "Xenova/bert-base-chinese";
 pub(crate) const REVISION: &str = "18b8e1c8e40928dbaa1f7e7f49a4c64c94f6785b";
@@ -97,6 +101,11 @@ trait Network {
     ) -> Result<()>;
 }
 
+/// What the model reads for one character.
+fn token(c: char) -> String {
+    c.to_lowercase().collect()
+}
+
 struct Vocabulary {
     tokens: Vec<String>,
     ids: HashMap<String, i64>,
@@ -135,8 +144,7 @@ impl Vocabulary {
     }
 
     fn id(&self, c: char) -> i64 {
-        let token: String = c.to_lowercase().collect();
-        self.ids.get(&token).copied().unwrap_or(self.unknown)
+        self.ids.get(&token(c)).copied().unwrap_or(self.unknown)
     }
 
     /// Return the index and rounded probability of the best token.
@@ -197,73 +205,79 @@ impl ChineseBert {
         found.context("Invalid model output")
     }
 
-    /// Score every Chinese character. Only a batch of 1 gives the reference scores.
+    /// Score every Chinese character of a page without any cache.
+    #[cfg(test)]
+    fn predict(&mut self, text: &[char], batch: usize) -> Result<Vec<Score>> {
+        let mut scores = vec![];
+        for window in window::split(text) {
+            scores.extend(self.predict_window(&window, batch)?);
+        }
+        Ok(scores)
+    }
+
+    /// Score every Chinese character of a window, in order. Only a batch of 1 gives the
+    /// reference scores.
     ///
     /// The quantized model picks one activation scale per tensor, across all rows, so rows that
     /// share a batch change each other's logits.
-    fn predict(&mut self, text: &[char], batch: usize) -> Result<Vec<Score>> {
+    fn predict_window(&mut self, window: &Window, batch: usize) -> Result<Vec<Score>> {
         ensure!(
             (1..=MAX_BATCH).contains(&batch),
             "batch must be from 1 to {MAX_BATCH}"
         );
         let vocabulary = &self.vocabulary;
-        // Offsets always refer to the original page text. Keep punctuation and digits as
-        // context, never predict them as edits.
-        let visible: Vec<usize> = (0..text.len()).filter(|&i| !is_space(text[i])).collect();
-        let ids: Vec<i64> = visible.iter().map(|&i| vocabulary.id(text[i])).collect();
+        let mut row = vec![vocabulary.start];
+        row.extend(window.chars().map(|c| vocabulary.id(c)));
+        row.push(vocabulary.end);
+        // Mask every seventh token, so each prediction sees its neighbours as printed.
+        let groups: Vec<Vec<usize>> = (0..STRIDE)
+            .map(|shift| {
+                let sites = (window.core.start + shift..window.core.end).step_by(STRIDE);
+                sites.filter(|&site| window.is_scored(site)).collect()
+            })
+            .filter(|group: &Vec<usize>| !group.is_empty())
+            .collect();
         let mut scores = vec![];
-        for base in (0..ids.len()).step_by(WINDOW) {
-            let low = base.saturating_sub(MARGIN);
-            let stop = ids.len().min(base + WINDOW);
-            let high = ids.len().min(base + WINDOW + MARGIN);
-            let mut row = vec![vocabulary.start];
-            row.extend_from_slice(&ids[low..high]);
-            row.push(vocabulary.end);
-            // Mask every seventh token, so each prediction sees its neighbours as printed.
-            let groups: Vec<Vec<usize>> = (0..STRIDE)
-                .map(|shift| {
-                    let sites = (base + shift..stop).step_by(STRIDE);
-                    sites.filter(|&j| is_chinese(text[visible[j]])).collect()
-                })
-                .filter(|group: &Vec<usize>| !group.is_empty())
-                .collect();
-            // Batch only within a window: equal lengths, so no padding is needed and the scores
-            // of a page depend on nothing but its text and batch size.
-            for chunk in groups.chunks(batch) {
-                let mut input = row.repeat(chunk.len());
-                let mut cells = vec![];
-                for (index, group) in chunk.iter().enumerate() {
-                    for &j in group {
-                        let column = j - low + 1;
-                        input[index * row.len() + column] = vocabulary.mask;
-                        cells.push((index, column));
-                    }
+        // Batch only within a window: equal lengths, so no padding is needed and the scores
+        // of a window depend on nothing but its text and batch size.
+        for chunk in groups.chunks(batch) {
+            let mut input = row.repeat(chunk.len());
+            let mut cells = vec![];
+            for (index, group) in chunk.iter().enumerate() {
+                for &site in group {
+                    let column = site + 1;
+                    input[index * row.len() + column] = vocabulary.mask;
+                    cells.push((index, column));
                 }
-                let mut sites = chunk.iter().flatten();
-                self.network
-                    .infer(input, row.len(), &cells, &mut |logits| {
-                        let site = *sites.next().context("Invalid model output")?;
-                        let (top, prob) = vocabulary.best(logits)?;
-                        let printed = logits[ids[site] as usize];
-                        scores.push(Score {
-                            gap: round(f64::from(logits[top] - printed), 3),
-                            offset: visible[site],
-                            prob,
-                            top: vocabulary.tokens[top].clone(),
-                        });
-                        Ok(())
-                    })?;
-                ensure!(sites.next().is_none(), "Invalid model output");
             }
+            let mut sites = chunk.iter().flatten();
+            self.network
+                .infer(input, row.len(), &cells, &mut |logits| {
+                    let site = *sites.next().context("Invalid model output")?;
+                    let (top, prob) = vocabulary.best(logits)?;
+                    let printed = logits[row[site + 1] as usize];
+                    scores.push(Score {
+                        gap: round(f64::from(logits[top] - printed), 3),
+                        offset: window.offset(site),
+                        prob,
+                        top: vocabulary.tokens[top].clone(),
+                    });
+                    Ok(())
+                })?;
+            ensure!(sites.next().is_none(), "Invalid model output");
         }
         scores.sort_by_key(|score| score.offset);
         Ok(scores)
     }
 }
 
-/// Page scores of one EPUB, kept on disk. The model is loaded for the first miss only.
+/// Page scores of one EPUB, kept on disk. A page that misses is put together from windows that
+/// all books share. The model is loaded for the first window that misses too.
 pub(crate) struct Scorer<'a> {
     folder: PathBuf,
+    windows: PathBuf,
+    /// The scoring method, part of the key of every window.
+    method: String,
     batch: usize,
     load: Box<dyn Fn() -> Result<ChineseBert> + 'a>,
     model: Option<ChineseBert>,
@@ -299,6 +313,8 @@ impl<'a> Scorer<'a> {
         cache::create_folder(&folder)?;
         Ok(Self {
             folder,
+            windows: cache.join(window::FOLDER),
+            method: window::method(&platform, backend(), batch),
             batch,
             load: Box::new(load),
             model: None,
@@ -323,11 +339,54 @@ impl<'a> Scorer<'a> {
     pub(crate) fn page(&mut self, number: usize, text: &[char]) -> Result<Vec<Score>> {
         let (path, key) = (self.path(number), key(text));
         if let Some(scores) = cache::read(&path, &key, text.len()) {
+            // Import verified pre-upgrade pages lazily, without loading BERT.
+            let mut rest = scores.as_slice();
+            for window in window::split(text) {
+                let Some((part, tail)) = rest.split_at_checked(window.sites().count()) else {
+                    break;
+                };
+                rest = tail;
+                if part.is_empty()
+                    || !window
+                        .sites()
+                        .map(|s| window.offset(s))
+                        .eq(part.iter().map(|s| s.offset))
+                {
+                    continue;
+                }
+                let digest = window.key(&self.method)?;
+                let entry = self
+                    .windows
+                    .join(&digest[..2])
+                    .join(format!("{digest}.json"));
+                if !entry.exists() {
+                    let _ = window.write(&entry, &digest, part);
+                }
+            }
+            return Ok(scores);
+        }
+        let mut scores = vec![];
+        for window in window::split(text) {
+            scores.extend(self.window(&window)?);
+        }
+        cache::write(&path, &key, &scores)?;
+        Ok(scores)
+    }
+
+    fn window(&mut self, window: &Window) -> Result<Vec<Score>> {
+        if window.is_empty() {
+            return Ok(vec![]);
+        }
+        let key = window.key(&self.method)?;
+        let path = self.windows.join(&key[..2]).join(format!("{key}.json"));
+        if let Some(scores) = window.read(&path, &key) {
             return Ok(scores);
         }
         let batch = self.batch;
-        let scores = self.model()?.predict(text, batch)?;
-        cache::write(&path, &key, &scores)?;
+        let scores = self.model()?.predict_window(window, batch)?;
+        // Only a shortcut for later runs, and another process may be writing the same entry.
+        // A cache that cannot be written at all is reported by the page entry.
+        let _ = window.write(&path, &key, &scores);
         Ok(scores)
     }
 
@@ -363,7 +422,43 @@ impl<'a> Scorer<'a> {
             if let Some(gap) = gaps.get(&offset) {
                 return Ok(gap.clone());
             }
-            let gap = self.model()?.predict_gap(text, offset)?;
+            // Key the two sides separately. A moved insertion can reuse its
+            // prediction, but only if its exact visible neighbourhood matches.
+            ensure!(offset <= text.len(), "Gap outside the page");
+            let visible = |chars: &[char]| {
+                chars
+                    .iter()
+                    .copied()
+                    .filter(|c| !is_space(*c))
+                    .map(token)
+                    .collect::<Vec<_>>()
+            };
+            let left = visible(&text[offset.saturating_sub(GAP_CONTEXT)..offset]);
+            let right = visible(&text[offset..text.len().min(offset + GAP_CONTEXT)]);
+            let digest = sha256(&serde_json::to_string(&(
+                "gap",
+                GAP_CONTEXT,
+                &self.method,
+                left,
+                right,
+            ))?);
+            let entry = self
+                .windows
+                .join("gaps")
+                .join(&digest[..2])
+                .join(format!("{digest}.json"));
+            let gap = match cache::read_gaps(&entry, &digest, 0).and_then(|mut m| m.remove(&0)) {
+                Some(gap) => Gap { offset, ..gap },
+                None => {
+                    let gap = self.model()?.predict_gap(text, offset)?;
+                    let local = Gap {
+                        offset: 0,
+                        ..gap.clone()
+                    };
+                    let _ = cache::write_gaps(&entry, &digest, [(0, local)].into());
+                    gap
+                }
+            };
             gaps.insert(offset, gap.clone());
             dirty = true;
             Ok(gap)
@@ -588,13 +683,35 @@ mod tests {
         assert_eq!(calls.borrow().len(), 2);
         s.with_gaps(2, &text, |get| get(1)).unwrap();
         s.with_gaps(1, &chars("甲乙丁"), |get| get(1)).unwrap();
-        assert_eq!(calls.borrow().len(), 4);
+        assert_eq!(calls.borrow().len(), 3);
         let mut invalid: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         invalid["gaps"]["1"]["top"] = serde_json::json!("壞");
         std::fs::write(file, invalid.to_string()).unwrap();
         s.with_gaps(1, &chars("甲乙丁"), |get| get(1)).unwrap();
-        assert_eq!(calls.borrow().len(), 5);
+        // The valid independent entry repairs the damaged page cache.
+        assert_eq!(calls.borrow().len(), 3);
+        let mut moved = Scorer::with_loader(dir.path(), "b", 1, || unreachable!()).unwrap();
+        let shifted = moved.with_gaps(8, &chars(" 甲乙丙"), |get| get(4)).unwrap();
+        assert_eq!(
+            shifted,
+            Gap {
+                offset: 4,
+                ..expected
+            }
+        );
+    }
+
+    #[test]
+    fn existing_page_can_seed_another_edition_without_loading_bert() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = chars("甲乙丙丁");
+        let scores = fake(false).0.predict(&text, 1).unwrap();
+        let mut cached = Scorer::with_loader(dir.path(), "a", 1, || unreachable!()).unwrap();
+        cached.seed(1, &text, &scores);
+        assert_eq!(cached.page(1, &text).unwrap(), scores);
+        let mut other = Scorer::with_loader(dir.path(), "b", 1, || unreachable!()).unwrap();
+        assert_eq!(other.page(3, &text).unwrap(), scores);
     }
 
     #[test]
@@ -630,7 +747,8 @@ mod tests {
         assert_eq!(scorer("a", 1).page(1, &text).unwrap(), expected);
         assert_eq!(*loads.borrow(), 1);
 
-        // Changed content, a damaged file and an offset outside the page are all misses.
+        // Changed content, a damaged file and an offset outside the page are all misses. The
+        // page is put together again from its windows.
         let path = scorer("a", 1).path(1);
         let saved = std::fs::read_to_string(&path).unwrap();
         for (from, to) in [("甲", "乙"), ("{", ""), ("\"offset\": 3", "\"offset\": 9")] {
@@ -638,18 +756,20 @@ mod tests {
             std::fs::write(&path, saved.replace(from, to)).unwrap();
             assert_eq!(scorer("a", 1).page(1, &text).unwrap(), expected);
         }
-        assert_eq!(*loads.borrow(), 4);
+        assert_eq!(*loads.borrow(), 1);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
 
         scorer("a", 1).page(1, &text[1..]).unwrap();
         scorer("b", 1).page(1, &text).unwrap();
+        assert_eq!(*loads.borrow(), 2);
         scorer("a", 2).page(1, &text).unwrap();
-        assert_eq!(*loads.borrow(), 7);
+        assert_eq!(*loads.borrow(), 3);
         let names: Vec<_> = std::fs::read_dir(cache.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(names.len(), 3);
+        assert_eq!(names.len(), 4);
+        assert!(names.contains(&window::FOLDER.to_owned()));
         let prefix = if backend() == "cpu" {
             String::new()
         } else if fused_attention() {

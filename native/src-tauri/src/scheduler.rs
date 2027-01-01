@@ -235,8 +235,17 @@ impl Runner {
             .env("OMP_THREAD_LIMIT", "1");
         match &request["options"]["acceleration"] {
             Value::Null => {} // CLI benchmarks may supply OCR2EPUB_ACCEL directly.
-            Value::String(mode) if matches!(mode.as_str(), "auto" | "cpu") => {
+            Value::String(mode)
+                if matches!(mode.as_str(), "auto" | "cpu" | "hardware")
+                    || (cfg!(target_os = "macos") && mode == "ane") =>
+            {
                 command.env("OCR2EPUB_ACCEL", mode);
+                #[cfg(target_os = "macos")]
+                if mode == "hardware" || mode == "ane" {
+                    if let Some(cache) = request["cache"].as_str() {
+                        command.env("OCR2EPUB_COREML_CACHE", cache);
+                    }
+                }
             }
             _ => return Err("無效的硬體加速設定".into()),
         }

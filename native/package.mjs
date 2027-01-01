@@ -43,7 +43,7 @@ for (const f of ['model_quantized.onnx','vocab.txt'])
 const worker = join(engine,'ocr2epub-engine'+(mac?'':'.exe'))
 copy(enginePath,worker)
 const files=mac ? ['libpdfium.dylib','libonnxruntime.dylib'] :
-  ['pdfium.dll','onnxruntime.dll','tesseract50.dll','leptonica-1.82.0.dll']
+  ['pdfium.dll','onnxruntime.dll','onnxruntime-directml.dll','DirectML.dll','onnxruntime_providers_shared.dll','tesseract50.dll','leptonica-1.82.0.dll']
 for(const f of files) copy(join(deps,f),join(engine,f))
 
 if (mac) {
