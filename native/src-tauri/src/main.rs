@@ -3,7 +3,7 @@
 mod scheduler;
 mod visual;
 use scheduler::{Reply, Runner};
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -258,8 +258,8 @@ async fn convert(
     .map_err(err)?
 }
 
-// Keep coordinates and the full report on disk. The interface only needs the snippets that the
-// user can compare to the scan, and which reading suggested what.
+// Keep text offsets and the full report on disk. The interface only needs the snippets that the
+// user can compare to the scan, where a compared character sits, and which reading suggested what.
 #[derive(Deserialize, serde::Serialize)]
 struct Difference {
     page: u32,
@@ -326,6 +326,78 @@ struct Glyph {
     candidate_score: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     book: Option<BookGlyph>,
+    /// Final rectangle around the character, if the engine settled on one.
+    #[serde(
+        default,
+        deserialize_with = "if_valid",
+        skip_serializing_if = "Option::is_none"
+    )]
+    box400dpi: Option<Bounds>,
+    /// Missing in older reports.
+    #[serde(
+        default,
+        deserialize_with = "if_valid",
+        skip_serializing_if = "Option::is_none"
+    )]
+    segment: Option<Segment>,
+}
+
+/// Pixels of the page at 400 DPI from the top left corner: x, y, width, height.
+type Bounds = [f64; 4];
+
+/// How the engine separated the character from its neighbours.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Segment {
+    method: SegmentMethod,
+    /// The whole page, in the same pixels as both rectangles.
+    page_size: [f64; 2],
+    /// Rectangle reported by OCR.
+    raw_box: Bounds,
+    #[serde(default)]
+    reason: String,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SegmentMethod {
+    Refined,
+    Fallback,
+    Uncertain,
+}
+
+/// Positions only help to find a place, so a malformed one must not hide the whole report.
+fn if_valid<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(input)?).ok())
+}
+
+impl Segment {
+    fn contains(&self, &[x, y, width, height]: &Bounds) -> bool {
+        let [page_width, page_height] = self.page_size;
+        x >= 0.
+            && y >= 0.
+            && width > 0.
+            && height > 0.
+            && x + width <= page_width
+            && y + height <= page_height
+    }
+}
+
+impl Glyph {
+    /// Keep only rectangles inside a known page. Any other would mark a wrong place.
+    fn check_position(&mut self) {
+        self.segment = self
+            .segment
+            .take()
+            .filter(|segment| segment.contains(&segment.raw_box));
+        self.box400dpi = self.box400dpi.filter(|bounds| {
+            self.segment
+                .as_ref()
+                .is_some_and(|segment| segment.contains(bounds))
+        });
+    }
 }
 
 /// Comparison with the same characters on other pages of this book.
@@ -369,6 +441,9 @@ struct Report {
 fn load_differences(output: &Output) -> Result<Vec<Difference>, String> {
     let file = std::fs::File::open(output.folder.join("proof/proof.json")).map_err(err)?;
     let mut report: Report = serde_json::from_reader(BufReader::new(file)).map_err(err)?;
+    for glyph in report.issues.iter_mut().filter_map(|i| i.glyph.as_mut()) {
+        glyph.check_position();
+    }
     if output.corrected.is_none() {
         // Never call a place corrected when there is no copy that contains the correction.
         for glyph in report.issues.iter_mut().filter_map(|i| i.glyph.as_mut()) {
@@ -794,6 +869,105 @@ mod tests {
         unknown["book"]["decision"] = json!("certain");
         report(vec![row(unknown)]);
         assert!(load(None).is_err());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    /// The glyph as the interface gets it.
+    fn shown(glyph: Value) -> Value {
+        let mut glyph: Glyph = serde_json::from_value(glyph).unwrap();
+        glyph.check_position();
+        serde_json::to_value(glyph).unwrap()
+    }
+
+    fn placed(method: &str) -> Value {
+        json!({"status":"review","reason":"差距不足","originalScore":null,"candidateScore":0.5,
+            "box400dpi":[1226,1655,58,56],"segment":{"method":method,"pageSize":[2332,3307],
+                "rawBox":[1166,1653,180,60],"reason":"依筆畫投影定位"}})
+    }
+
+    #[test]
+    fn valid_positions_reach_the_interface() {
+        for method in ["refined", "fallback", "uncertain"] {
+            let glyph = shown(placed(method));
+            assert_eq!(glyph["segment"]["method"], method);
+            assert_eq!(glyph["segment"]["reason"], "依筆畫投影定位");
+            assert_eq!(glyph["segment"]["pageSize"], json!([2332.0, 3307.0]));
+            assert_eq!(
+                glyph["segment"]["rawBox"],
+                json!([1166.0, 1653.0, 180.0, 60.0])
+            );
+            assert_eq!(glyph["box400dpi"], json!([1226.0, 1655.0, 58.0, 56.0]));
+        }
+        // The whole page is the largest possible rectangle.
+        let mut edge = placed("refined");
+        edge["box400dpi"] = json!([0, 0, 2332, 3307]);
+        assert!(shown(edge)["box400dpi"].is_array());
+        // An uncertain place may only have the rectangle from OCR.
+        let mut uncertain = placed("uncertain");
+        uncertain.as_object_mut().unwrap().remove("box400dpi");
+        let uncertain = shown(uncertain);
+        assert!(uncertain.get("box400dpi").is_none() && uncertain["segment"].is_object());
+    }
+
+    #[test]
+    fn older_and_malformed_positions_keep_the_rest_of_the_place() {
+        let plain = json!({"status":"review","reason":"差距不足","originalScore":null,"candidateScore":0.5});
+        assert_eq!(shown(plain.clone()), plain);
+        for change in [
+            ("/segment", Value::Null),
+            ("/segment", json!("refined")),
+            ("/segment/method", json!("certain")),
+            ("/segment/pageSize", json!([0, 0])),
+            ("/segment/pageSize", json!([2332])),
+            ("/segment/pageSize", json!([1000, 3307])),
+            ("/segment/rawBox", json!([-1, 0, 20, 20])),
+            ("/segment/rawBox", json!([0, 0, 0, 20])),
+            ("/segment/rawBox", json!([2320, 0, 20, 20])),
+            ("/segment/rawBox", json!([0, 0, "20", 20])),
+        ] {
+            let mut glyph = placed("refined");
+            *glyph.pointer_mut(change.0).unwrap() = change.1;
+            assert_eq!(shown(glyph), plain);
+        }
+        for bounds in [
+            json!([0, 3300, 20, 20]),
+            json!([0, 0, 20, -5]),
+            json!([0, 0]),
+            json!("0,0,20,20"),
+            Value::Null,
+        ] {
+            let mut glyph = placed("refined");
+            glyph["box400dpi"] = bounds;
+            let glyph = shown(glyph);
+            assert!(glyph.get("box400dpi").is_none());
+            assert!(glyph["segment"].is_object());
+        }
+    }
+
+    #[test]
+    fn the_loaded_report_only_contains_checked_positions() {
+        let (parent, job, _) = converted("position", "book.epub");
+        let mut outside = placed("refined");
+        outside["segment"]["rawBox"] = json!([2320, 0, 20, 20]);
+        let rows: Vec<_> = [placed("refined"), outside]
+            .into_iter()
+            .map(|glyph| {
+                json!({"page":1,"before":"","original":"未","after":"","candidate":"末",
+                    "category":"single","lm":null,"glyph":glyph})
+            })
+            .collect();
+        let file = job.join("proof/proof.json");
+        std::fs::write(file, json!({"issues":rows}).to_string()).unwrap();
+        let items = load_differences(&Output {
+            folder: job,
+            corrected: None,
+        })
+        .unwrap();
+        let items = serde_json::to_value(items).unwrap();
+        assert!(items[0]["glyph"]["segment"].is_object());
+        assert!(items[1]["glyph"].get("segment").is_none());
+        assert!(items[1]["glyph"].get("box400dpi").is_none());
+        assert_eq!(items[1]["glyph"]["candidateScore"], 0.5);
         std::fs::remove_dir_all(parent).unwrap();
     }
 }

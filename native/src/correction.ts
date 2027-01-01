@@ -1,4 +1,6 @@
 // Rules for the optional glyph-based corrections. The desktop process applies the same rules again.
+import type { Position } from "./position"
+
 export type Correction = {
   checked: number
   applied: number
@@ -19,7 +21,7 @@ export type BookSummary = {
   /** Edits that the system font alone would have made. */
   vetoed: number
 }
-export type Glyph = {
+export type Glyph = Position & {
   status: "applied" | "review"
   reason: string
   /** Similarity to the system font from 0 to 1, not a probability of being correct. */

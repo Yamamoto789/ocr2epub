@@ -182,7 +182,7 @@ impl Library {
                         continue;
                     }
                 }
-                let Some(bounds) = shape::isolate(&img, &boxes, j) else {
+                let Some(bounds) = super::segment::locate(&img, &boxes, j).bounds else {
                     continue;
                 };
                 let Some(ink) = shape::scan(&img, bounds) else {

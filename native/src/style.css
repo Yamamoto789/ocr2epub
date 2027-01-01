@@ -184,11 +184,49 @@ main {
   background: #e1f4d6;
   border: 2px dashed #51985e;
 }
-.page {
+.page,
+.mark {
+  grid-area: 1 / 1;
   max-width: 100%;
   max-height: 100%;
+}
+.page {
   object-fit: contain;
   box-shadow: 0 4px 18px #27392f22;
+}
+.mark {
+  overflow: visible;
+  pointer-events: none;
+}
+.mark rect,
+.place rect {
+  fill: none;
+  stroke: #0f8a57;
+  stroke-width: 2px;
+  vector-effect: non-scaling-stroke;
+}
+.mark rect.raw,
+.place rect.raw {
+  stroke: #c8501a;
+  stroke-dasharray: 5 3;
+}
+.mark rect {
+  fill: #ffd84d4d;
+  stroke-width: 2.5px;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: find 0.45s ease-out;
+}
+@keyframes find {
+  from {
+    transform: scale(7);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mark rect {
+    animation: none;
+  }
 }
 .empty {
   text-align: center;
@@ -557,6 +595,46 @@ progress {
 .snippets button[aria-current="true"] {
   border-color: var(--edge);
   background: #f4f8f2;
+}
+.snippets button[aria-expanded="true"] {
+  border-color: #378767;
+}
+.place {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 4px 0 10px;
+  padding: 10px;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.place svg {
+  width: 100%;
+  max-height: 150px;
+  border-radius: 6px;
+  background: #f0f4ee;
+}
+.place rect {
+  stroke-width: 1.5px;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
+.legend span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.legend i {
+  width: 18px;
+  border-top: 2px solid #0f8a57;
+}
+.legend i.raw {
+  border-top: 2px dashed #c8501a;
 }
 .snippets small {
   display: block;

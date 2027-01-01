@@ -1,6 +1,7 @@
 //! Optional local verification and a separate, auditable corrected edition.
 //! Source offsets and all existing proof/acceptance hashes refer to the original.
 mod library;
+mod segment;
 mod shape;
 use crate::{bert::single_chinese, book, field, hash, ocr::Scanner, progress, Pages};
 use anyhow::{ensure, Context, Result};
@@ -119,9 +120,15 @@ pub fn inspect(
             let mut glyph = json!({"status":"review","originalScore":null,"candidateScore":null,"reason":"無法取得原頁字框"});
             if let Some((img, boxes)) = page {
                 glyph["reason"] = json!("上下文無法唯一定位");
-                if let Some(bounds) = shape::locate(&chars, offset, boxes, new)
-                    .and_then(|index| shape::isolate(img, boxes, index))
-                {
+                let bounds = shape::locate(&chars, offset, boxes, new).and_then(|index| {
+                    let cell = segment::locate(img, boxes, index);
+                    glyph["segment"] = cell.report(img);
+                    if cell.bounds.is_none() {
+                        glyph["reason"] = json!("無法可靠分開相鄰筆畫，請對照原頁");
+                    }
+                    cell.bounds
+                });
+                if let Some(bounds) = bounds {
                     glyph["box400dpi"] = json!(bounds);
                     glyph["reason"] = json!("字框品質不足或缺少可用字型");
                     let scores = fonts

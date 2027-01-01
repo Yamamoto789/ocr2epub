@@ -35,6 +35,16 @@ import {
   type Glyph,
 } from "./correction"
 import {
+  explainPosition,
+  frame,
+  locate,
+  pngSize,
+  surroundings,
+  type Box,
+  type Mark,
+  type Size,
+} from "./position"
+import {
   destination,
   explainEvidence,
   off,
@@ -80,6 +90,8 @@ type Result = {
   visual?: VisualResult | null
   correction?: Correction | null
 }
+/** A result together with the document it came from. */
+type Finished = Result & { source: Book }
 const labels: Record<string, string> = {
   primary: "多程序文字辨識",
   parallel: "並行校對",
@@ -125,6 +137,9 @@ type Difference = {
   visual?: Evidence
   glyph?: Glyph
 }
+/** A place from one report on one loaded page. Loading anything else makes it outdated. */
+type Selection = { item: Difference; book: Book; result: Finished }
+type Preview = { src: string; size?: Size }
 
 function VisualSettings({
   value: v,
@@ -288,14 +303,55 @@ function BookEvidence({ value }: { value: BookGlyph }) {
   )
 }
 
+const rect = ([x, y, width, height]: Box) => ({ x, y, width, height })
+
+/** The compared character, magnified from the page that is on display. */
+function Place({ glyph, mark, preview }: { glyph: Glyph; mark?: Mark; preview: Preview }) {
+  const panel = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    panel.current?.scrollIntoView({ block: "nearest" })
+  }, [])
+  const { method, legend, note } = explainPosition(glyph, mark)
+  return (
+    <div className="place" ref={panel}>
+      {mark && preview.size && (
+        <svg viewBox={surroundings(mark, preview.size).join(" ")} role="img" aria-label="選取字附近的放大影像">
+          <image href={preview.src} width={preview.size[0]} height={preview.size[1]} />
+          {(mark.moved || !mark.final) && <rect className="raw" {...rect(mark.raw)} />}
+          {mark.final && <rect className="final" {...rect(mark.final)} />}
+        </svg>
+      )}
+      {legend.length > 0 && (
+        <div className="legend">
+          {legend.map(({ kind, label }) => (
+            <span key={kind}>
+              <i className={kind} />
+              {label}
+            </span>
+          ))}
+        </div>
+      )}
+      {method && <div>{method}</div>}
+      <div>{note}</div>
+    </div>
+  )
+}
+
 function Review({
   page,
-  navigate,
+  selected,
+  select,
+  mark,
+  preview,
   busy,
   learned,
 }: {
   page: number
-  navigate: (n: number) => void
+  selected?: Difference
+  /** Show the page of a place and mark it there. Without a place, remove the mark. */
+  select: (item?: Difference) => void
+  mark?: Mark
+  preview: Preview
   busy: boolean
   /** Whether this conversion also compared shapes from the book itself. */
   learned: boolean
@@ -315,9 +371,11 @@ function Review({
   const applied = items.filter(isApplied)
   const changed = applied.length > 0 && view === "applied"
   const shown = changed ? applied : items.filter((i) => !isApplied(i))
-  const show = (next: typeof view) => {
+  // A mark on the page belongs to a place that the list still shows.
+  const show = (next: typeof view, start = 0) => {
     setView(next)
-    setOffset(0)
+    setOffset(start)
+    select()
   }
   return (
     <div className="review">
@@ -341,14 +399,14 @@ function Review({
           <button
             aria-label="上一批差異"
             disabled={offset === 0}
-            onClick={() => setOffset(offset - size)}
+            onClick={() => show(view, offset - size)}
           >
             <ChevronLeft size={14} />
           </button>
           <button
             aria-label="下一批差異"
             disabled={offset + size >= shown.length}
-            onClick={() => setOffset(offset + size)}
+            onClick={() => show(view, offset + size)}
           >
             <ChevronRight size={14} />
           </button>
@@ -362,59 +420,62 @@ function Review({
       )}
       <div className="snippets" key={view + offset}>
         {shown.slice(offset, offset + size).map((item, i) => (
-          <button
-            key={offset + i}
-            aria-current={page === item.page}
-            disabled={busy}
-            onClick={() => navigate(item.page)}
-          >
-            <small>
-              {offset + i + 1} · 第 {item.page} 頁{"　"}
-              {changed ? (
-                <strong>
-                  已自動修正「{item.original || "∧"}」→「{item.candidate || "刪除"}」
-                </strong>
-              ) : item.category === "visual" ? (
-                <strong>僅視覺模型提出「{item.candidate || "刪除"}」</strong>
-              ) : item.category === "model" ? (
-                <strong>
-                  {item.visual?.verdict === "candidate" ? "模型推測" : "僅模型推測"}「{item.candidate}」
-                </strong>
-              ) : (
-                <>候選「{item.candidate || "刪除"}」{item.lm?.top && <strong> · 模型「{item.lm.top}」</strong>}</>
-              )}
-              {item.lm?.signal === "supports_original" && " · 模型支持原文"}
-            </small>
-            <span>
-              {item.before}
-              {changed ? (
-                <>
-                  <del>{item.original}</del>
-                  <ins>{item.candidate}</ins>
-                </>
-              ) : (
-                <mark>{item.original || "∧"}</mark>
-              )}
-              {item.after}
-            </span>
-            <small className="evidence">
-              {sources(item).length > 0 && <>候選來源　{sources(item).join("、")}</>}
-              {item.visual && <span>{explainEvidence(item.visual)}</span>}
-              {item.glyph && (
-                <>
-                  <span>
-                    {changed ? "修正依據" : "未自動修正"}　{item.glyph.reason}
-                  </span>
-                  <span>{explainScores(item.glyph)}</span>
-                  {item.glyph.book ? (
-                    <BookEvidence value={item.glyph.book} />
-                  ) : (
-                    learned && <span>這處沒有比對本書字形</span>
-                  )}
-                </>
-              )}
-            </small>
-          </button>
+          <div key={offset + i}>
+            <button
+              aria-current={page === item.page}
+              aria-expanded={item.glyph && item === selected}
+              disabled={busy}
+              onClick={() => select(item === selected ? undefined : item)}
+            >
+              <small>
+                {offset + i + 1} · 第 {item.page} 頁{"　"}
+                {changed ? (
+                  <strong>
+                    已自動修正「{item.original || "∧"}」→「{item.candidate || "刪除"}」
+                  </strong>
+                ) : item.category === "visual" ? (
+                  <strong>僅視覺模型提出「{item.candidate || "刪除"}」</strong>
+                ) : item.category === "model" ? (
+                  <strong>
+                    {item.visual?.verdict === "candidate" ? "模型推測" : "僅模型推測"}「{item.candidate}」
+                  </strong>
+                ) : (
+                  <>候選「{item.candidate || "刪除"}」{item.lm?.top && <strong> · 模型「{item.lm.top}」</strong>}</>
+                )}
+                {item.lm?.signal === "supports_original" && " · 模型支持原文"}
+              </small>
+              <span>
+                {item.before}
+                {changed ? (
+                  <>
+                    <del>{item.original}</del>
+                    <ins>{item.candidate}</ins>
+                  </>
+                ) : (
+                  <mark>{item.original || "∧"}</mark>
+                )}
+                {item.after}
+              </span>
+              <small className="evidence">
+                {sources(item).length > 0 && <>候選來源　{sources(item).join("、")}</>}
+                {item.visual && <span>{explainEvidence(item.visual)}</span>}
+                {item.glyph && (
+                  <>
+                    <span>
+                      {changed ? "修正依據" : "未自動修正"}　{item.glyph.reason}
+                    </span>
+                    <span>{explainScores(item.glyph)}</span>
+                    {item.glyph.book ? (
+                      <BookEvidence value={item.glyph.book} />
+                    ) : (
+                      learned && <span>這處沒有比對本書字形</span>
+                    )}
+                  </>
+                )}
+              </small>
+            </button>
+            {item.glyph && item === selected && <Place glyph={item.glyph} mark={mark} preview={preview} />}
+          </div>
         ))}
       </div>
     </div>
@@ -430,7 +491,8 @@ function App() {
   const [drag, setDrag] = useState(false)
   const [message, setMessage] = useState("")
   const [progress, setProgress] = useState<Progress>()
-  const [result, setResult] = useState<Result>()
+  const [result, setResult] = useState<Finished>()
+  const [selection, setSelection] = useState<Selection>()
   const [seconds, setSeconds] = useState(0)
   const [pageText, setPageText] = useState("")
   const busyRef = useRef(false)
@@ -463,6 +525,12 @@ function App() {
       busyRef.current = false
       setBusy(null)
     }
+  }
+  async function select(item?: Difference) {
+    setSelection(undefined)
+    if (!item || !book || !result) return
+    const shown = item.page === book.page ? book : await load(book.path, item.page, true)
+    if (shown) setSelection({ item, book: shown, result })
   }
   async function pick() {
     try {
@@ -505,7 +573,7 @@ function App() {
         visual: request(options.visual, options.proof),
       }
       const output = await invoke<Result>("convert", { path: input.path, options: settings, progress: channel })
-      setResult(output)
+      setResult({ ...output, source: input })
       return output
     } catch (e) {
       setMessage(explain(e))
@@ -590,6 +658,16 @@ function App() {
   const issue = problem(visual, setup?.novitaKey)
   const summary = result?.visual && summarize(result.visual, target.external)
   const correction = result?.correction
+  const preview: Preview = {
+    src: "data:image/png;base64," + (book?.image ?? ""),
+    size: book && pngSize(book.image),
+  }
+  // Every loaded page and every conversion is a new object, so an old mark cannot reappear on them.
+  const selected =
+    selection && selection.book === book && selection.result === result ? selection.item : undefined
+  const unchanged = !!book && book.path === result?.source.path && book.bytes === result.source.bytes
+  const mark =
+    selected?.glyph && preview.size && unchanged ? locate(selected.glyph, preview.size) : undefined
   const resetPage = () => setPageText(String(book?.page ?? ""))
   const changePage = () => {
     const n = Number(pageText)
@@ -635,11 +713,22 @@ function App() {
                 正在讀取文件…
               </div>
             ) : book && !drag ? (
-              <img
-                className="page"
-                alt={"第 " + book.page + " 頁"}
-                src={"data:image/png;base64," + book.image}
-              />
+              <>
+                <img className="page" alt={"第 " + book.page + " 頁"} src={preview.src} />
+                {mark && preview.size && (
+                  // The same natural size and limits as the image, so both always cover the same area.
+                  <svg
+                    key={[book.page, ...frame(mark, preview.size)].join()}
+                    className="mark"
+                    width={preview.size[0]}
+                    height={preview.size[1]}
+                    viewBox={"0 0 " + preview.size.join(" ")}
+                    aria-hidden="true"
+                  >
+                    <rect className={mark.final ? "final" : "raw"} {...rect(frame(mark, preview.size))} />
+                  </svg>
+                )}
+              </>
             ) : (
               <div className="empty">
                 <div className="art" aria-hidden="true">
@@ -708,9 +797,10 @@ function App() {
               page={book.page}
               busy={!!busy}
               learned={!!correction?.book}
-              navigate={(n) => {
-                if (n !== book.page) void load(book.path, n, true)
-              }}
+              selected={selected}
+              select={(item) => void select(item)}
+              mark={mark}
+              preview={preview}
             />
           ) : (
             <fieldset disabled={!!busy || !setup}>
