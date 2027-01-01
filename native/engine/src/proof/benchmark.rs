@@ -16,8 +16,14 @@ struct Case {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Input {
-    Cases { cases: Vec<Case> },
-    Pages { pages: Vec<String> },
+    Cases {
+        cases: Vec<Case>,
+    },
+    Pages {
+        pages: Vec<String>,
+        #[serde(default)]
+        readings: Option<Vec<Vec<String>>>,
+    },
 }
 
 impl Case {
@@ -44,6 +50,10 @@ impl Case {
 pub(crate) fn benchmark(root: &Path, reader: impl Read) -> Result<Value> {
     let input: Input = serde_json::from_reader(reader)?;
     let mut model = bert::ChineseBert::open(root)?;
+    let mut reviewer = bert::hybrid()
+        .then(|| bert::ChineseBert::open_for(root, bert::REVIEW_BACKEND))
+        .transpose()?;
+    let mut stats = super::hybrid::Stats::default();
     let mut results = vec![];
     let mut scored = 0;
     let start = Instant::now();
@@ -65,6 +75,11 @@ pub(crate) fn benchmark(root: &Path, reader: impl Read) -> Result<Value> {
                 if bert::model(bert::backend()).compact {
                     super::refine(&mut issues, |a, b| model.predict_site(&text, a, b))?;
                 }
+                if let Some(second) = reviewer.as_mut() {
+                    stats.review(1, &text, &scores, &terms, &mut issues, |a, b| {
+                        second.predict_site(&text, a, b)
+                    })?;
+                }
                 results.push(issues.iter().any(|f| {
                     f["start"] == case.offset
                         && f["end"] == case.offset + usize::from(!case.gap)
@@ -77,18 +92,56 @@ pub(crate) fn benchmark(root: &Path, reader: impl Read) -> Result<Value> {
             }
             cases.len()
         }
-        Input::Pages { pages } => {
-            for text in &pages {
-                scored += model.predict(&text.chars().collect::<Vec<_>>(), 1)?.len();
+        Input::Pages { pages, readings } => {
+            let pages: Vec<Vec<char>> = pages.iter().map(|s| s.chars().collect()).collect();
+            let terms = Terms::count(pages.iter());
+            if let Some(rows) = &readings {
+                ensure!(rows.len() == pages.len(), "Missing OCR readings");
+            }
+            for (i, text) in pages.iter().enumerate() {
+                let scores = model.predict(text, 1)?;
+                scored += scores.len();
+                let mut issues = vec![];
+                if let Some(rows) = &readings {
+                    ensure!(
+                        rows[i].len() <= super::PASSES.len(),
+                        "Too many OCR readings"
+                    );
+                    let scans: Vec<_> = super::PASSES
+                        .iter()
+                        .zip(&rows[i])
+                        .map(|(p, s)| (p.0, s.as_str()))
+                        .collect();
+                    issues = analyze_page(
+                        i + 1,
+                        text,
+                        &scans,
+                        &terms,
+                        &scores,
+                        Some(&mut |pos| model.predict_gap(text, pos)),
+                    )?;
+                    if bert::model(bert::backend()).compact {
+                        super::refine(&mut issues, |a, b| model.predict_site(text, a, b))?;
+                    }
+                }
+                if let Some(second) = reviewer.as_mut() {
+                    stats.review(i + 1, text, &scores, &terms, &mut issues, |a, b| {
+                        second.predict_site(text, a, b)
+                    })?;
+                }
             }
             pages.len()
         }
     };
     let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-    Ok(
-        json!({"model":bert::model(bert::backend()).id,"backend":bert::backend(),
-        "elapsed_ms":elapsed,"results":results,"count":count,"scored":scored}),
-    )
+    let first = bert::model(bert::backend()).id;
+    let (name, backend) = if reviewer.is_some() {
+        (format!("{} + {}", first, bert::MODEL_ID), "hybrid")
+    } else {
+        (first.to_owned(), bert::backend())
+    };
+    Ok(json!({"model":name,"backend":backend,"review":stats,
+        "elapsed_ms":elapsed,"results":results,"count":count,"scored":scored}))
 }
 
 #[test]

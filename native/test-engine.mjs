@@ -66,3 +66,15 @@ for(const [mode,model] of [['tiny4','uer/chinese_roberta_L-4_H-512'],['tiny6','u
   assert.deepEqual(result.results,[true,false,true])
 }
 console.log('Both compact models passed the installed OCR candidate checks')
+
+const hybrid=spawnSync(binary,['--benchmark'],{encoding:'utf8',
+  input:JSON.stringify({cases:[{text:'北京是中华人民共和国的首部。',offset:12,candidate:'都',gap:false}]}),
+  timeout:120000,env:{...process.env,PATH:'',OCR2EPUB_ACCEL:'hybrid'}})
+assert.equal(hybrid.status,0,hybrid.stderr)
+const combined=JSON.parse(hybrid.stdout)
+assert.equal(combined.backend,'hybrid')
+assert.equal(combined.model,'uer/chinese_roberta_L-6_H-768 + Xenova/bert-base-chinese')
+assert.deepEqual(combined.results,[true])
+assert.equal(combined.review.disputes,1)
+assert(combined.review.sampled>0)
+console.log('Hybrid OCR dispute and spot checks passed')

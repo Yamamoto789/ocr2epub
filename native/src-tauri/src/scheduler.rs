@@ -236,8 +236,10 @@ impl Runner {
         match &request["options"]["acceleration"] {
             Value::Null => {} // CLI benchmarks may supply OCR2EPUB_ACCEL directly.
             Value::String(mode)
-                if matches!(mode.as_str(), "auto" | "cpu" | "hardware" | "tiny4" | "tiny6")
-                    || (cfg!(target_os = "macos") && mode == "ane") =>
+                if matches!(
+                    mode.as_str(),
+                    "auto" | "cpu" | "hardware" | "tiny4" | "tiny6" | "hybrid"
+                ) || (cfg!(target_os = "macos") && mode == "ane") =>
             {
                 command.env("OCR2EPUB_ACCEL", mode);
                 #[cfg(target_os = "macos")]
@@ -347,6 +349,9 @@ esac
             desk.run(json!({"wait":false}), &|_| {}).unwrap()["kind"],
             "result"
         );
+        let with = |mode| desk.run(json!({"options":{"acceleration":mode}}), &|_| {});
+        assert_eq!(with("hybrid").unwrap()["kind"], "result");
+        assert_eq!(with("unknown").unwrap_err(), "無效的硬體加速設定");
         fs::remove_file(&desk.worker).unwrap();
         fs::remove_dir(home).unwrap();
     }

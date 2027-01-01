@@ -6,6 +6,7 @@
 mod benchmark;
 pub(crate) use benchmark::benchmark;
 mod diff;
+mod hybrid;
 mod unicode;
 
 use crate::bert::{self, is_chinese, is_space, single_chinese, Gap, Score, Scorer};
@@ -84,6 +85,16 @@ pub fn run(
         return Ok(json!({"processed": pages.len()}));
     }
 
+    let mut reviewer = if scorer.is_some() && bert::hybrid() {
+        Some(Scorer::reviewer(
+            resources,
+            Path::new(request["cache"].as_str().context("Missing cache folder")?),
+            book,
+        )?)
+    } else {
+        None
+    };
+    let mut stats = hybrid::Stats::default();
     ensure!(!scans.is_empty(), "No local reading to compare");
     for name in scans.keys() {
         ensure!(
@@ -127,6 +138,11 @@ pub fn run(
                 if bert::model(bert::backend()).compact {
                     refine(&mut found, |start, end| scorer.site(text, start, end))?;
                 }
+                if let Some(second) = reviewer.as_mut() {
+                    stats.review(number, text, &scores, &terms, &mut found, |a, b| {
+                        second.site(text, a, b)
+                    })?;
+                }
                 (scores.len(), found)
             }
             None => (0, analyze_page(number, text, &texts, &terms, &[], None)?),
@@ -157,7 +173,7 @@ pub fn run(
         progress(done + 1, pages.len());
     }
 
-    let model = match &scorer {
+    let mut model = match &scorer {
         Some(scorer) => json!({
             "id": bert::model(bert::backend()).id,
             "backend": bert::backend(),
@@ -170,6 +186,12 @@ pub fn run(
         }),
         None => json!({}),
     };
+    if reviewer.is_some() {
+        model["backend"] = json!("hybrid");
+        model["first_backend"] = json!(bert::backend());
+        model["reviewer"] = json!({"id":bert::MODEL_ID,"revision":bert::REVISION,
+            "backend":bert::REVIEW_BACKEND,"counts":stats});
+    }
     let images: Vec<usize> = pages
         .iter()
         .filter(|(_, text)| text.is_empty())
@@ -461,13 +483,14 @@ fn analyze_page(
     Ok(issues)
 }
 
+const MARKS: &str = "，。！？、；：『』「」（）《》〈〉…—,!?;:";
+
 /// Small models miss context when neighbours are also masked. Give disputed
 /// readings a second pass with only that site hidden. Bound the cost on noisy scans.
 fn refine(
     issues: &mut [Value],
     mut predict: impl FnMut(usize, usize) -> Result<Score>,
 ) -> Result<()> {
-    const MARKS: &str = "，。！？、；：『』「」（）《》〈〉…—,!?;:";
     let mut budget = 24;
     for issue in issues {
         if budget == 0 {

@@ -114,6 +114,7 @@ enum Acceleration {
     Hardware,
     Tiny4,
     Tiny6,
+    Hybrid,
     #[cfg(target_os = "macos")]
     Ane,
     Cpu,
@@ -185,7 +186,18 @@ struct Difference {
     original: String,
     after: String,
     candidate: String,
+    category: String,
     lm: Option<Prediction>,
+}
+
+impl Difference {
+    fn priority(&self) -> u8 {
+        match self.lm.as_ref().and_then(|lm| lm.signal.as_deref()) {
+            Some("ocr_agrees" | "possible_gap") => 0,
+            Some("context_only") => 1,
+            _ => 2,
+        }
+    }
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -211,12 +223,7 @@ async fn differences(desk: State<'_, Desk>) -> Result<Vec<Difference>, String> {
         let file = std::fs::File::open(folder.join("proof/proof.json")).map_err(err)?;
         let mut report: Report = serde_json::from_reader(BufReader::new(file)).map_err(err)?;
         // Preserve reading order within each group. Keep the on-disk offsets in page order.
-        report.issues.sort_by_key(|item| {
-            !matches!(
-                item.lm.as_ref().and_then(|lm| lm.signal.as_deref()),
-                Some("ocr_agrees" | "possible_gap" | "context_only")
-            )
-        });
+        report.issues.sort_by_key(Difference::priority);
         Ok(report.issues)
     })
     .await
@@ -287,10 +294,26 @@ fn main() {
 mod tests {
     use super::*;
     #[test]
+    fn distinguish_model_only_suggestions_from_ocr_evidence() {
+        let row = |category: &str, signal: &str| {
+            serde_json::from_value::<Difference>(json!({
+                "page":1,"before":"","original":"甲","after":"","candidate":"乙",
+                "category":category,"lm":{"top":"乙","signal":signal}
+            }))
+            .unwrap()
+        };
+        let model = row("model", "context_only");
+        assert!(model.priority() > row("single", "ocr_agrees").priority());
+        assert!(model.priority() > row("single", "possible_gap").priority());
+        assert_eq!(serde_json::to_value(model).unwrap()["category"], "model");
+    }
+    #[test]
     fn options_disallow_custom_destinations() {
         let options = json!({"language":"en","engine":"tesseract","title":"test","pages":"all","force":false,"proof":false});
         assert!(serde_json::from_value::<Options>(options.clone()).is_ok());
-        for mode in ["auto", "cpu", "hardware", "ane", "tiny4", "tiny6", "invalid"] {
+        for mode in [
+            "auto", "cpu", "hardware", "ane", "tiny4", "tiny6", "hybrid", "invalid",
+        ] {
             let mut value = options.clone();
             value["acceleration"] = json!(mode);
             assert_eq!(

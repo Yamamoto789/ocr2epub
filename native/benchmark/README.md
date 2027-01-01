@@ -1,6 +1,6 @@
 # 中文校對基準
 
-這份基準衡量引擎是否該建議採用某個候選字，用來比較 `cpu`、`tiny4` 和 `tiny6` 三種模式。`gold.jsonl` 有 200 句由 Claude Opus 5.6 編寫並標註的中文合成例句，100 句有錯，100 句無誤。沒有使用書稿、OCR 輸出或任何私人資料。句中的現代人名均為虛構，歷史人物與地名僅供測試專有名詞。
+這份基準衡量引擎是否該建議採用某個候選字，預設比較 `cpu`、`tiny4` 和 `tiny6`，另可選 `auto` 和 `hybrid`。`gold.jsonl` 有 200 句由 Claude Opus 5.6 編寫並標註的中文合成例句，100 句有錯，100 句無誤。沒有使用書稿、OCR 輸出或任何私人資料。句中的現代人名均為虛構，歷史人物與地名僅供測試專有名詞。
 
 | 類別 | 筆數 | 內容 |
 | --- | ---: | --- |
@@ -14,6 +14,24 @@
 
 每一類的對錯各半。
 
+## 保留集
+
+`holdout.jsonl` 有 104 句，由 Claude Opus 5.6 另行編寫，52 句有錯，52 句無誤，每一類同樣對錯各半。全部是合成例句，不含書稿、真實 OCR 輸出或私人資料。編寫時沒有參考任何模型的預測結果。
+
+| 類別 | 筆數 | 內容 |
+| --- | ---: | --- |
+| `traditional` | 16 | 繁體句中的形近字 |
+| `simplified_text` | 16 | 全句為簡體的形近字 |
+| `script` | 16 | 繁簡混雜，含松／鬆、籤／簽等須看語境的字 |
+| `name` | 16 | 人名、地名與作品名 |
+| `missing` | 16 | 漏字，以及不該插入的字，含句首和句末 |
+| `punctuation` | 16 | 標點誤認、遺漏與多餘的標點，含簡體引號 |
+| `passage` | 8 | 含換行的多句段落，兩題位於第 160 字之後 |
+
+測試會確認它與 `gold.jsonl` 沒有相同編號、沒有連續八字相同的片段，漢字的混淆組合也不重複。標點種類少，組合無法避免重複。
+
+請先用 `gold.jsonl` 定案，再用保留集評分。若依保留集的結果調整門檻或規則，它就不再獨立，需要另寫一份。
+
 ## 執行
 
 需要 Python 3.10 以上，只用標準函式庫，不連網也不寫檔。
@@ -21,6 +39,7 @@
 ```sh
 python3 -B native/benchmark/run.py /path/to/ocr2epub-engine
 python3 -B native/benchmark/run.py /path/to/ocr2epub-engine --modes cpu,tiny4 --json
+python3 -B native/benchmark/run.py /path/to/ocr2epub-engine --gold native/benchmark/holdout.jsonl --modes auto,tiny6,hybrid
 python3 -B native/benchmark/test_run.py
 ```
 
@@ -52,6 +71,8 @@ python3 -B native/benchmark/test_run.py
 
 `results` 與輸入同序等長，`true` 表示建議採用候選字。
 
+引擎另可回傳 `backend` 和 `review`，`--json` 會照樣列出。`hybrid` 必須回傳 `"backend": "hybrid"`，否則該模式視為失敗，以免舊版引擎改用其他後端卻被當成混合模式。
+
 ## 指標
 
 - precision 是建議中正確的比例，recall 是錯字中被找出的比例，F1 是兩者的調和平均。FP 是對無誤文字提出建議的次數。分母為零時顯示 `-`，JSON 為 `null`。
@@ -61,14 +82,15 @@ python3 -B native/benchmark/test_run.py
 ## 限制
 
 - 對錯各半是為了看清兩種失誤，不是真實比例。實際書稿的錯字少得多，書稿上的 precision 可能更低。
-- 每類只有 11 至 22 個錯例，差一題 recall 就變動約 5 至 9 個百分點。小幅差距不能說明哪個模型較好。
+- `gold.jsonl` 每類只有 11 至 22 個錯例，差一題 recall 就變動約 5 至 9 個百分點。保留集每類只有 4 或 8 個錯例，差一題就變動 12.5 至 25 個百分點，應以整體分數為主。小幅差距不能說明哪個模型較好。
 - 例句與答案由同一模型撰寫，未經人類獨立複核。錯誤是依形近字設計，並非從真實 OCR 統計而來。
 - 每題只問一個指定位置和一個候選字，不衡量引擎能否自行找到錯處或提出候選字。
 - 執行程式只傳送 text、offset、candidate、gap，答案和分類留在評測端。
 - 若用這份資料調整門檻，分數就不再獨立。請另備調校資料。
-- 24 題標點的候選字不是漢字。只處理漢字的引擎會在這一類全部回答 `false`，比較時請分開看。
+- `gold.jsonl` 有 24 題、保留集有 16 題標點的候選字不是漢字。只處理漢字的引擎會在這一類全部回答 `false`，比較時請分開看。
 - 「簣」和「闐」不在 `bert-base-chinese` 的詞表內，使用該詞表預測的引擎無法建議這兩個字。其中「簣」是錯例，recall 因此少一題。其他模型若改用不同詞表，須另行核對。
-- 最長的文字只有 75 字，不涵蓋 160 字視窗的邊界，也不涵蓋直排或整頁雜訊。
+- 保留集的用字尚未逐一核對模型詞表。若有候選字不在詞表內，該題錯例必定漏報。
+- `gold.jsonl` 最長的文字只有 75 字，不涵蓋 160 字視窗的邊界。保留集只有兩題超過一個視窗。兩份都不涵蓋直排或整頁雜訊。
 - 每次呼叫每種模式只跑一次。首次載入、溫度和其他程序都會影響速度，比較時請重複執行。本版引擎的 `elapsed_ms` 不含模型載入。
 - 引擎遇到不認得的模式名稱會改用預設後端，請核對輸出的 `model` 是否符合預期。
 
@@ -77,8 +99,11 @@ python3 -B native/benchmark/test_run.py
 ```sh
 python3 -B native/benchmark/run.py /path/to/ocr2epub-engine --modes auto,tiny4,tiny6 --json
 python3 -B native/benchmark/pages.py /path/to/ocr2epub-engine /path/to/pages.json --select 1 2 3 --runs 3
+python3 -B native/benchmark/pages.py /path/to/ocr2epub-engine /path/to/pages.json --modes auto,tiny6,hybrid
 ```
 
-`auto` 走平台預設的 12 層模型，`cpu` 使用標準 12 層 CPU 路徑。合成例句會用候選字模擬第二次 OCR 結果，透過實際差異對齊與報告邏輯評分。只有位置與候選字都正確且訊號為 ocr_agrees 或 possible_gap 才算建議。輸出不修改文字。
+`auto` 走平台預設的 12 層模型，`cpu` 使用標準 12 層 CPU 路徑。`hybrid` 先用 6 層模型看全文，再用 12 層模型複查不確定與 OCR 判讀不一致的位置，並抽查其他位置。合成例句會用候選字模擬第二次 OCR 結果，透過實際差異對齊與報告邏輯評分。只有位置與候選字都正確且訊號為 ocr_agrees 或 possible_gap 才算建議。輸出不修改文字。
 
-pages.py 不指定 --select 時使用全部頁面，輸入是轉換後的頁碼及文字陣列。測速在本機執行，不輸出文字。每輪輪替三個模式的次序，各自開啟新程序，固定批次 1，不讀寫評分快取。seconds 只計算頁面評分，wall_seconds 包含程序啟動和載入模型。兩者均不含 OCR、跨引擎比對、爭議位置複查或 EPUB 輸出。
+`pages.py` 不指定 `--select` 時使用全部頁面，輸入是轉換後的頁碼及文字陣列。測速在本機執行，不輸出文字。`--modes` 預設 `auto,tiny4,tiny6`。每輪輪替各模式的次序，各自開啟新程序，固定批次 1，不讀寫評分快取。`seconds` 只計算頁面評分，`wall_seconds` 包含程序啟動和載入模型。兩者均不含產生 OCR 讀法與 EPUB 輸出。
+
+預設只傳正文，`hybrid` 會執行 6 層初篩和 12 層抽查。可加上 `--readings /path/to/readings.json` 一併量測讀法對齊及爭議複查。JSON 物件以頁碼字串為鍵，各頁依序放入 Vision 288、Tesseract 300、Tesseract 400 和 Vision 360 的四段文字，例如 `{"1":["甲乙","甲乙","甲丙","甲乙"]}`。請將真實書頁輸入保留在本機。`with_readings` 標記是否提供讀法，`review` 列出複查與抽查次數。

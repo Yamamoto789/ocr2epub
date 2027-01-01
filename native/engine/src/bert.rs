@@ -9,10 +9,22 @@ mod onnx;
 mod softmax;
 mod window;
 
+pub(crate) fn hybrid() -> bool {
+    std::env::var("OCR2EPUB_ACCEL").as_deref() == Ok("hybrid")
+}
+
+pub(crate) const REVIEW_BACKEND: &str = if cfg!(target_os = "macos") {
+    "accelerate"
+} else {
+    "masked"
+};
+
+// The hybrid first pass is identical to tiny6. Reuse its raw scores, never the
+// final decisions, which depend on this book's OCR disagreements.
 pub(crate) fn backend() -> &'static str {
     match std::env::var("OCR2EPUB_ACCEL").as_deref() {
         Ok("tiny4") => "tiny4",
-        Ok("tiny6") => "tiny6",
+        Ok("tiny6" | "hybrid") => "tiny6",
         Ok("cpu") => "cpu",
         Ok("masked") => "masked",
         #[cfg(target_os = "macos")]
@@ -29,8 +41,8 @@ pub(crate) fn backend() -> &'static str {
 }
 
 // QAttention requires unpadded quantized rows.
-fn fused_attention() -> bool {
-    matches!(backend(), "accelerate" | "masked")
+fn fused_attention(backend: &str) -> bool {
+    matches!(backend, "accelerate" | "masked")
         && std::env::var("OCR2EPUB_ENCODER").as_deref() != Ok("standard")
 }
 
@@ -204,7 +216,11 @@ pub(crate) struct ChineseBert {
 
 impl ChineseBert {
     pub(crate) fn open(resources: &Path) -> Result<Self> {
-        let network = onnx::Session::open(resources)?;
+        Self::open_for(resources, backend())
+    }
+
+    pub(crate) fn open_for(resources: &Path, selected: &str) -> Result<Self> {
+        let network = onnx::Session::open_for(resources, selected)?;
         Ok(Self {
             vocabulary: Vocabulary::read(&resources.join(onnx::VOCABULARY_FILE))?,
             network: Box::new(network),
@@ -350,13 +366,32 @@ pub(crate) struct Scorer<'a> {
 impl<'a> Scorer<'a> {
     /// `book` is the SHA-256 of the EPUB. The layout is shared with the Python implementation.
     pub(crate) fn new(resources: &'a Path, cache: &Path, book: &str, batch: usize) -> Result<Self> {
-        Self::with_loader(cache, book, batch, move || ChineseBert::open(resources))
+        Self::configured(cache, book, batch, backend(), move || {
+            ChineseBert::open(resources)
+        })
     }
 
+    pub(crate) fn reviewer(resources: &'a Path, cache: &Path, book: &str) -> Result<Self> {
+        Self::configured(cache, book, 1, REVIEW_BACKEND, move || {
+            ChineseBert::open_for(resources, REVIEW_BACKEND)
+        })
+    }
+
+    #[cfg(test)]
     fn with_loader(
         cache: &Path,
         book: &str,
         batch: usize,
+        load: impl Fn() -> Result<ChineseBert> + 'a,
+    ) -> Result<Self> {
+        Self::configured(cache, book, batch, backend(), load)
+    }
+
+    fn configured(
+        cache: &Path,
+        book: &str,
+        batch: usize,
+        selected: &str,
         load: impl Fn() -> Result<ChineseBert> + 'a,
     ) -> Result<Self> {
         ensure!(
@@ -368,18 +403,18 @@ impl<'a> Scorer<'a> {
             1 => String::new(),
             _ => format!("batch{batch}-"),
         };
-        let platform = match backend() {
+        let platform = match selected {
             "cpu" => String::new(),
-            name if fused_attention() => format!("{name}-v2-"),
+            name if fused_attention(name) => format!("{name}-v2-"),
             name => format!("{name}-v1-"),
         };
-        let revision = model(backend()).revision;
+        let revision = model(selected).revision;
         let folder = cache.join(format!("bert-{SCHEMA}-{platform}{mode}{revision}-{book}"));
         cache::create_folder(&folder)?;
         Ok(Self {
             folder,
             windows: cache.join(window::FOLDER),
-            method: window::method(&platform, backend(), batch),
+            method: window::method(&platform, selected, batch),
             batch,
             load: Box::new(load),
             model: None,
@@ -876,7 +911,7 @@ mod tests {
         assert!(names.contains(&window::FOLDER.to_owned()));
         let prefix = if backend() == "cpu" {
             String::new()
-        } else if fused_attention() {
+        } else if fused_attention(backend()) {
             format!("{}-v2-", backend())
         } else {
             format!("{}-v1-", backend())

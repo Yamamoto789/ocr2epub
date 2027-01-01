@@ -21,9 +21,9 @@ const LIBRARY: &str = if cfg!(windows) {
 };
 // On M1 four threads outperformed higher counts for these short windows.
 // Cap at available parallelism and keep the prior limit for other targets.
-fn threads() -> usize {
+fn threads(backend: &str) -> usize {
     let max = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && matches!(super::backend(), "accelerate" | "tiny4" | "tiny6")
+        && matches!(backend, "accelerate" | "tiny4" | "tiny6")
     {
         4
     } else {
@@ -53,8 +53,12 @@ fn sha256_file(path: &Path) -> Result<String> {
 
 impl Session {
     /// Check the pinned files, then start the runtime and load the model.
+    #[cfg(test)]
     pub(super) fn open(resources: &Path) -> Result<Self> {
-        let selected = super::model(super::backend());
+        Self::open_for(resources, super::backend())
+    }
+    pub(super) fn open_for(resources: &Path, backend: &str) -> Result<Self> {
+        let selected = super::model(backend);
         for (name, expected) in [
             (selected.file, selected.digest),
             (VOCABULARY_FILE, VOCAB_DIGEST),
@@ -64,7 +68,7 @@ impl Session {
             ensure!(digest == expected, "Incorrect model file: {name}");
         }
         // An absolute path keeps the loader away from every other copy of the library.
-        let filename = if super::backend() == "directml-fp" {
+        let filename = if backend == "directml-fp" {
             "onnxruntime-directml.dll"
         } else {
             LIBRARY
@@ -80,23 +84,23 @@ impl Session {
             start(
                 library,
                 &resources.join(selected.file),
-                super::fused_attention(),
+                backend,
+                super::fused_attention(backend),
             )
         }))
         .unwrap_or_else(|_| bail!("Could not load {filename}"))
     }
 }
 
-fn start(library: &str, model: &Path, fused: bool) -> Result<Session> {
+fn start(library: &str, model: &Path, backend: &str, fused: bool) -> Result<Session> {
     // Only the first call in a process takes effect; later ones find the same library.
     ort::init_from(library)
         .with_telemetry(false)
         .commit()
         .map_err(failed)?;
-    let backend = super::backend();
     let fixed = matches!(backend, "coreml-fp" | "coreml-ane" | "directml-fp");
     let mut builder = OrtSession::builder()
-        .and_then(|builder| builder.with_intra_threads(threads()))
+        .and_then(|builder| builder.with_intra_threads(threads(backend)))
         .map_err(failed)?;
     if fixed {
         builder = builder
@@ -310,7 +314,8 @@ fn real_model_attention_parity() -> Result<()> {
             .to_str()
             .context("Invalid library path")?,
         &resources.join(super::model("cpu").file),
-        !super::fused_attention(),
+        super::backend(),
+        !super::fused_attention(super::backend()),
     )?;
     for (rows, width) in [(1, 3), (1, 39), (1, 194), (2, 178), (3, 67), (4, 194)] {
         let mut ids = (0..rows * width)
@@ -369,7 +374,7 @@ fn real_model_fixed_windows() -> Result<()> {
         .map_err(failed)?;
         let bytes = super::accelerate::masked_graph(&model, false, true)?;
         let runtime = OrtSession::builder()
-            .and_then(|b| b.with_intra_threads(threads()))
+            .and_then(|b| b.with_intra_threads(threads(super::backend())))
             .and_then(|b| b.commit_from_memory(&bytes))
             .map_err(failed)?;
         Session {

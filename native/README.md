@@ -19,10 +19,12 @@ Next 是可與 v0.4.0 並存的 Tauri 2 桌面版。正式建置會將 React 與
 - 設定 `OCR2EPUB_ENCODER=standard` 可在相同後端、相同批次下切回上一版編碼器，方便測速或使用缺少 `QAttention` 的執行階段。兩版分別使用 v2 和 v1 快取，升級後首次使用新版需要重新評分。相容模式仍走原始模型。
 - 「相容模式」採用通用灰階轉換與完整的 CPU 模型。若要對照 alpha.3，使用此模式和批次 1。兩種模式的浮點數可能有差異，中文模型快取依推理後端與批次分開。報告的 `summary.model.backend` 表示評分方式。校對只會提供候選，原文不會被模型改寫。
 - 「校對模型與加速」可選 4 層（`tiny4`）或 6 層（`tiny6`）中文 RoBERTa。兩者都用 CPU 的 INT8 推理，只影響中文多輪校對。自動模式保持 12 層。小模型固定使用融合注意力。切換模型不共用分數快取。
+- 實驗選項「中文混合」（`hybrid`）使用 6 層模型初篩全文，再讓 12 層模型逐字複查每頁最多 24 個單字或標點爭議，優先處理不確定讀法。另抽查最多 8 個無爭議位置。需要同時安裝 6 層及 12 層模型。兩階段分開快取原始分數。報告的 `summary.model.reviewer.counts` 記錄複查、抽查、略過與判斷變化的次數。
+- 校對清單優先顯示有 OCR 讀法支持的建議，純模型推測另行標示。疑似漏字仍需對照原稿確認。所有模式都保留原文，不會自動套用建議。
 - 小模型在 OCR 單字判讀不一致且原本沒有明確訊號時，對單字或常用標點分歧再做一次單點遮罩，每側取最多 18 個字元，每頁上限 24 處。模型首選必須與 OCR 候選相符。標點要求機率至少 0.65，替換還要與原字的 logit 差至少 1。只提高提示優先順序。可用[合成測例與頁面測速工具](benchmark/README.md)檢查漏報與誤報。
 - 「硬體校對（實驗）」使用 Core ML（macOS）或 DirectML（Windows）。僅影響中文 BERT。固定 194 個位置，保留原始上下文，以注意力遮罩排除填充位置。引擎依各通道比例還原 73 個稠密層的權重，使用浮點激活值，與動態量化版的預測可能不同。硬體模式逐列執行，桌面介面使用批次 1。模型檔、書稿與預設模式不變。
 - Windows 使用獨立的 DirectML 執行階段，需相容顯示卡與驅動程式。Mac 使用 Core ML NeuralNetwork 模型，可選 CPU/GPU 或 CPU/ANE（Neural Engine）配置。系統及 ONNX Runtime 可把部分運算留給 CPU。首次編譯與資料搬移可能使硬體模式更慢。Mac 會在應用程式快取下保留編譯模型。若後端無法載入，請切回「自動」。
-- 排程器把 `options.acceleration` 傳給引擎的 `OCR2EPUB_ACCEL`。可用 `auto`、`cpu`、`tiny4`、`tiny6`、`hardware` 及 Mac 專用的 `ane`。直接執行引擎可選 `coreml`（Mac）、`directml`（Windows），或以 `masked` 在 Mac 測試局部詞表投影。硬體模式下，`OCR2EPUB_ORT_PROFILE` 可指定本機效能紀錄的檔名前綴，以確認運算分配。Mac 可用 `OCR2EPUB_COREML_CACHE` 指定編譯快取的上層目錄。報告中的後端名稱表示選用的推理路徑，不代表全部算子都在 GPU。
+- 排程器把 `options.acceleration` 傳給引擎的 `OCR2EPUB_ACCEL`。可用 `auto`、`cpu`、`tiny4`、`tiny6`、`hybrid`、`hardware` 及 Mac 專用的 `ane`。直接執行引擎可選 `coreml`（Mac）、`directml`（Windows），或以 `masked` 在 Mac 測試局部詞表投影。硬體模式下，`OCR2EPUB_ORT_PROFILE` 可指定本機效能紀錄的檔名前綴，以確認運算分配。Mac 可用 `OCR2EPUB_COREML_CACHE` 指定編譯快取的上層目錄。報告中的後端名稱表示選用的推理路徑，不代表全部算子都在 GPU。
 
 ## 跨版本增量校對
 

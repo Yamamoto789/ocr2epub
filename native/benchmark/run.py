@@ -1,4 +1,4 @@
-"""Score an OCR2EPUB engine against the synthetic proofreading gold set.
+"""Score an OCR2EPUB engine against a synthetic proofreading set.
 
 Standard library only. Nothing is written to disk and nothing uses the network.
 """
@@ -18,7 +18,7 @@ from typing import Any
 GOLD = Path(__file__).with_name("gold.jsonl")
 # The engine falls back to its default backend for a name it does not know, so a typo would
 # silently measure the wrong model. Accept only the names in the protocol.
-MODES = ("cpu", "tiny4", "tiny6", "auto")
+MODES = ("cpu", "tiny4", "tiny6", "auto", "hybrid")
 FIELDS = {
     "id": str,
     "category": str,
@@ -132,7 +132,12 @@ def ask(engine: Path, mode: str, rows: list[Row], timeout: float) -> tuple[dict[
     if process.returncode:
         detail = process.stderr.decode(errors="replace").strip()[-500:]
         raise EngineError(f"exit status {process.returncode}: {detail}")
-    return parse_answer(process.stdout.decode(errors="replace"), len(rows)), wall
+    answer = parse_answer(process.stdout.decode(errors="replace"), len(rows))
+    # An engine without this mode answers with another backend, and the first pass shares its
+    # model with tiny6, so the model name alone cannot show that the second pass ran.
+    if mode == "hybrid" and answer.get("backend") != mode:
+        raise EngineError(f"backend is {answer.get('backend')!r}, expected {mode!r}")
+    return answer, wall
 
 
 def ratio(part: float, whole: float) -> float | None:
@@ -167,6 +172,8 @@ def report(mode: str, rows: list[Row], answer: dict[str, Any], wall: float) -> d
     return {
         "mode": mode,
         "model": answer["model"],
+        "backend": answer.get("backend"),
+        "review": answer.get("review"),
         "elapsed_ms": answer["elapsed_ms"],
         "wall_ms": round(wall, 1),
         "cases_per_second": ratio(len(rows) * 1000, answer["elapsed_ms"]),
@@ -206,8 +213,8 @@ def parse_modes(value: str) -> list[str]:
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engine", type=Path, help="path to ocr2epub-engine")
-    parser.add_argument("--modes", type=parse_modes, default=list(MODES[:3]), metavar="cpu,tiny4,tiny6,auto")
-    parser.add_argument("--gold", type=Path, default=GOLD, help="another gold set to use")
+    parser.add_argument("--modes", type=parse_modes, default=list(MODES[:3]), metavar=",".join(MODES))
+    parser.add_argument("--gold", type=Path, default=GOLD, help="another set to use, such as holdout.jsonl")
     parser.add_argument("--timeout", type=float, default=600, help="seconds for each mode")
     parser.add_argument("--json", action="store_true", help="print JSON, with the failed case ids")
     options = parser.parse_args(arguments)

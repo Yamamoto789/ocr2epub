@@ -28,7 +28,7 @@ type Options = {
   title: string
   pages: string
   workers: number
-  acceleration: "auto" | "cpu" | "hardware" | "ane" | "tiny4" | "tiny6"
+  acceleration: "auto" | "cpu" | "hardware" | "ane" | "tiny4" | "tiny6" | "hybrid"
   batch: number
   proof: boolean
   force: boolean
@@ -71,7 +71,7 @@ const nameOf = (path: string) => path.split(/[\\/]/).pop()
 const explain = (error: unknown) =>
   String(error) === "CANCELLED" ? "已停止處理。下次轉換可重用已辨識的頁面。" : String(error)
 
-type Difference = { page: number; before: string; original: string; after: string; candidate: string; lm?: {top?: string; signal?: string} | null }
+type Difference = { category: string; page: number; before: string; original: string; after: string; candidate: string; lm?: {top?: string; signal?: string} | null }
 
 function Review({
   page,
@@ -96,7 +96,7 @@ function Review({
   return (
     <div className="review">
       <div className="stat">
-        <span>{items.some(i => i.lm?.signal) ? "模型疑點優先，按下可對照原頁" : "按下差異可對照原頁，正文維持原樣"}</span>
+        <span>{items.some(i => i.lm?.signal) ? "OCR 與模型一致的疑點優先，按下對照原頁" : "按下差異可對照原頁，正文維持原樣"}</span>
         <div className="tabs">
           <button
             aria-label="上一批差異"
@@ -123,7 +123,13 @@ function Review({
             onClick={() => navigate(item.page)}
           >
             <small>
-              {offset + i + 1} · 第 {item.page} 頁　OCR「{item.candidate || "刪除"}」{item.lm?.top && <strong> · BERT「{item.lm.top}」</strong>}
+              {offset + i + 1} · 第 {item.page} 頁{"　"}
+              {item.category === "model" ? (
+                <strong>僅模型推測「{item.candidate}」</strong>
+              ) : (
+                <>候選「{item.candidate || "刪除"}」{item.lm?.top && <strong> · 模型「{item.lm.top}」</strong>}</>
+              )}
+              {item.lm?.signal === "supports_original" && " · 模型支持原文"}
             </small>
             <span>
               {item.before}
@@ -502,6 +508,7 @@ function App() {
                   set({ acceleration, batch: acceleration === "hardware" || acceleration === "ane" ? 1 : opt.batch })
                 }}>
                   <option value="auto">{setup?.mac ? "自動 · SIMD 影像與 Accelerate 校對" : "自動 · SIMD 影像處理"}</option>
+                  <option value="hybrid">中文混合 · 6 層初篩 + 12 層複查（實驗）</option>
                   <option value="tiny6">中文 RoBERTa · 6 層（實驗）</option>
                   <option value="tiny4">中文 RoBERTa · 4 層（實驗）</option>
                   <option value="hardware">{setup?.mac ? "Core ML · CPU / GPU" : "DirectML"}（實驗）</option>
@@ -532,6 +539,11 @@ function App() {
               )}
               {(opt.acceleration === "tiny4" || opt.acceleration === "tiny6") && (
                 <small className="warn">小模型僅用於中文多輪校對，可能漏掉錯字或誤報人名。只提示候選，不修改正文。</small>
+              )}
+              {opt.acceleration === "hybrid" && (
+                <small className="warn">
+                  僅用於中文多輪校對。6 層模型先看全文，12 層模型再複查不確定與 OCR 判讀不一致的位置，並抽查其他位置。仍可能漏掉錯字。只提示候選，不修改正文。
+                </small>
               )}
               {(opt.acceleration === "hardware" || opt.acceleration === "ane") && (
                 <small className="warn">

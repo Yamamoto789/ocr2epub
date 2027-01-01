@@ -14,7 +14,10 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent))
+import pages
 import run
+
+HOLDOUT = run.GOLD.with_name("holdout.jsonl")
 
 WRONG = {
     "id": "a",
@@ -53,11 +56,14 @@ def reply(results, elapsed_ms=500, model=mode + "-model"):
 
 
 class GoldSet(unittest.TestCase):
+    path = run.GOLD
+    least = 100
+
     def setUp(self) -> None:
-        self.rows = run.load(run.GOLD)
+        self.rows = run.load(self.path)
 
     def test_every_category_is_balanced(self) -> None:
-        self.assertGreaterEqual(len(self.rows), 100)
+        self.assertGreaterEqual(len(self.rows), self.least)
         counts = Counter((row["category"], run.is_error(row)) for row in self.rows)
         for category in {row["category"] for row in self.rows}:
             self.assertEqual(counts[category, True], counts[category, False], category)
@@ -73,6 +79,30 @@ class GoldSet(unittest.TestCase):
         gaps = [row for row in self.rows if row["gap"]]
         self.assertTrue(any(row["offset"] == 0 for row in gaps))
         self.assertTrue(any(row["offset"] == len(row["text"]) for row in gaps))
+
+
+class HoldoutSet(GoldSet):
+    path = HOLDOUT
+    least = 80
+
+    def test_shares_nothing_with_the_gold_set(self) -> None:
+        def phrases(rows: list[run.Row]) -> set[str]:
+            return {r["text"][i : i + 8] for r in rows for i in range(len(r["text"]) - 7)}
+
+        def disputes(rows: list[run.Row]) -> set[frozenset[str]]:
+            # Punctuation has too few marks to avoid every pair.
+            return {
+                frozenset((run.observed(r), r["candidate"])) for r in rows if r["candidate"].isalpha()
+            }
+
+        gold = run.load(run.GOLD)
+        self.assertEqual({r["id"] for r in self.rows} & {r["id"] for r in gold}, set())
+        self.assertEqual(phrases(self.rows) & phrases(gold), set())
+        self.assertEqual(disputes(self.rows) & disputes(gold), set())
+
+    def test_some_cases_lie_beyond_one_window(self) -> None:
+        late = [r for r in self.rows if len("".join(r["text"][: r["offset"]].split())) > 160]
+        self.assertEqual({run.is_error(row) for row in late}, {True, False})
 
 
 class Validation(unittest.TestCase):
@@ -193,6 +223,38 @@ class Runner(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(err, "cpu: exit status 1: no model\n")
         self.assertEqual([r["mode"] for r in json.loads(out)], ["tiny4"])
+
+    def test_hybrid_is_opt_in_and_needs_its_own_backend(self) -> None:
+        body = """print(json.dumps(dict(results=[True, False, True], elapsed_ms=1, model="m",
+            backend={})))"""
+        status, out, _ = self.run_engine(body.format("mode"), "--json")
+        self.assertEqual((status, [r["mode"] for r in json.loads(out)]), (0, ["cpu", "tiny4", "tiny6"]))
+        status, out, _ = self.run_engine(body.format("mode"), "--modes", "hybrid", "--json")
+        self.assertEqual((status, json.loads(out)[0]["overall"]["f1"]), (0, 1))
+        status, _, err = self.run_engine(body.format("'tiny6'"), "--modes", "hybrid")
+        self.assertEqual((status, err), (1, "hybrid: backend is 'tiny6', expected 'hybrid'\n"))
+
+    def test_page_readings_are_validated_before_starting_engine(self) -> None:
+        for invalid in ([], [["甲"]], ["甲乙丙丁"], [["甲", "乙", "丙", None]]):
+            with self.subTest(readings=invalid), self.assertRaisesRegex(ValueError, "four OCR readings"):
+                pages.measure(Path("unused"), 1, ["甲乙"], readings=invalid)
+
+    def test_page_timing_checks_the_backend(self) -> None:
+        engine = self.folder / "engine"
+        reply = """#!{} -B
+import json, os, sys
+pages = json.load(sys.stdin)["pages"]
+print(json.dumps(dict(model="m", backend={}, elapsed_ms=2000, count=len(pages), scored=4)))
+"""
+        engine.write_text(reply.format(sys.executable, 'os.environ["OCR2EPUB_ACCEL"]'), "utf-8")
+        engine.chmod(0o755)
+        default = pages.measure(engine, 1, ["甲乙", "丙丁"])
+        self.assertEqual(default["median_seconds"], {"auto": 2, "tiny4": 2, "tiny6": 2})
+        chosen = pages.measure(engine, 2, ["甲乙丙丁"], ["tiny6", "hybrid"])
+        self.assertEqual({k: len(v) for k, v in chosen["timings"].items()}, {"tiny6": 2, "hybrid": 2})
+        engine.write_text(reply.format(sys.executable, '"tiny6"'), "utf-8")
+        with self.assertRaisesRegex(ValueError, "hybrid unavailable"):
+            pages.measure(engine, 1, ["甲乙丙丁"], ["hybrid"])
 
     def test_reports_a_slow_or_absent_engine(self) -> None:
         body = "import time; time.sleep(30)"
