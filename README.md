@@ -2,7 +2,9 @@
 
 [Live Demo](https://yamamoto789.github.io/ocr2epub/) · [macOS arm64](https://github.com/Yamamoto789/ocr2epub/releases/download/v0.4.0/OCR2EPUB-macOS-arm64.zip) · [Windows x64](https://github.com/Yamamoto789/ocr2epub/releases/download/v0.4.0/OCR2EPUB-Windows-x64.zip) · [v0.4.0](https://github.com/Yamamoto789/ocr2epub/releases/tag/v0.4.0)
 
-[OCR2EPUB Next](native/README.md) is an experimental TypeScript and Rust desktop app for macOS and Windows. Next alpha.3 runs a native Rust conversion and proofreading engine with PDFium, Tesseract, macOS Vision and ONNX Runtime. Python remains available separately for the CLI and Streamlit. The downloads above are still v0.4.0.
+[Next P10 · v0.5.0-alpha.4](https://github.com/Yamamoto789/ocr2epub/releases/tag/v0.5.0-alpha.4) · [macOS arm64](https://github.com/Yamamoto789/ocr2epub/releases/download/v0.5.0-alpha.4/OCR2EPUB-Next-P10-macOS-arm64.zip) · [Windows x64](https://github.com/Yamamoto789/ocr2epub/releases/download/v0.5.0-alpha.4/OCR2EPUB-Next-P10-Windows-x64.zip)
+
+[OCR2EPUB Next](native/README.md) is a TypeScript and Rust desktop preview with local OCR, Chinese proofreading, EPUB chapters and clickable printed PDF contents. The links above are for the stable v0.4.0 release.
 
 The browser demo processes one page locally (30 MB file limit). For full books, extract the desktop ZIP and open OCR2EPUB. Both editions include Tesseract, five language packs and the Chinese BERT model. Requires macOS 15.8+ on Apple Silicon or Windows 10/11 x64 with the [Microsoft Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe). The Mac app is ad-hoc signed and unnotarized. The Windows launcher is unsigned. [Build instructions](desktop/BUILD.md) · [Desktop license and sources](THIRD_PARTY_NOTICES.md)
 
